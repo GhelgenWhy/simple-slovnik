@@ -39,6 +39,18 @@ def test_main_window_starts_empty_when_no_db(qtbot, tmp_path):
     assert "Знайдено: 0" in win.status.currentMessage()
 
 
+def test_main_window_can_shrink_horizontally(qtbot, tmp_path):
+    db_path = str(tmp_path / "narrow.db")
+    win = MainWindow(db_path, settings=_test_settings(tmp_path))
+    qtbot.addWidget(win)
+    win.resize(800, 500)
+    win.show()
+    qtbot.waitExposed(win)
+
+    assert win.minimumSizeHint().width() < 800
+    assert win.width() == 800
+
+
 def test_main_window_lists_seeded_words(qtbot, seeded_db):
     win = MainWindow(seeded_db)
     qtbot.addWidget(win)

@@ -169,20 +169,31 @@ class VocabularyPage(QWidget):
         more_row.addStretch(1)
         self.btn_more.setVisible(False)
         layout.addLayout(more_row)
-        bottom = QHBoxLayout()
-        bottom.addWidget(self.btn_add)
-        bottom.addWidget(self.btn_edit)
-        bottom.addWidget(self.btn_del)
-        bottom.addStretch(1)
+        # Keep action groups on separate rows. Putting every button into one
+        # horizontal layout made its minimum size the sum of ten button
+        # labels, forcing the desktop window to stay wider than 1700 px.
+        actions = QHBoxLayout()
+        actions.addWidget(self.btn_add)
+        actions.addWidget(self.btn_edit)
+        actions.addWidget(self.btn_del)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+
         if with_sync:
-            bottom.addWidget(self.btn_pull)
-            bottom.addWidget(self.btn_push)
-            bottom.addWidget(self.btn_full)
-            bottom.addWidget(self.btn_conflicts)
-            bottom.addWidget(self.btn_sync_cfg)
-        bottom.addWidget(self.btn_import)
-        bottom.addWidget(self.btn_export)
-        layout.addLayout(bottom)
+            sync = QHBoxLayout()
+            sync.addWidget(self.btn_pull)
+            sync.addWidget(self.btn_push)
+            sync.addWidget(self.btn_full)
+            sync.addWidget(self.btn_conflicts)
+            sync.addWidget(self.btn_sync_cfg)
+            sync.addStretch(1)
+            layout.addLayout(sync)
+
+        data = QHBoxLayout()
+        data.addWidget(self.btn_import)
+        data.addWidget(self.btn_export)
+        data.addStretch(1)
+        layout.addLayout(data)
 
         # --- Debounced search
         self._search_timer = QTimer(self)

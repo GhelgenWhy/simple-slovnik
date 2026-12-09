@@ -343,11 +343,11 @@ def test_sync_settings_dialog_persists(seeded_db, qtbot, tmp_path):
     win = MainWindow(seeded_db, settings=settings)
     qtbot.addWidget(win)
     dlg = SyncSettingsDialog(win, settings)
-    dlg.ed_url.setText("https://example.ts.net:8443/")
+    dlg.ed_url.setText("https://example.ts.net:8445/")
     dlg.ed_token.setText("tok-123")
     dlg.accept()
     assert settings.value("sync/server_url", "", type=str) \
-        == "https://example.ts.net:8443"
+        == "https://example.ts.net:8445"
     assert settings.value("sync/token", "", type=str) == ""
     from slovnik.credentials import load_sync_token
     assert load_sync_token(settings) == "tok-123"

@@ -54,4 +54,4 @@ ssh "$HOST" "set -e
 echo "== 6/6 TLS přes tailnet"
 ssh "$HOST" "tailscale serve status | head -5"
 
-echo "Hotovo. Ověřte z klienta: https://ghelgenserver-1.taile8591e.ts.net:8443/health"
+echo "Hotovo. Ověřte z klienta: https://ghelgenserver-1.taile8591e.ts.net:8445/health"

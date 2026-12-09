@@ -9,6 +9,7 @@ from slovnik.db import (
     delete_word,
     list_words,
     search_words,
+    count_words,
 )
 
 
@@ -164,3 +165,50 @@ def test_search_case_insensitive(db_path):
     add_word(db_path, cs="Kočka")
     results = search_words(db_path, "koč")
     assert any(w.cs == "Kočka" for w in results)
+
+
+def test_search_is_case_insensitive_for_cyrillic(db_path):
+    """SQLite NOCASE/LIKE fold ASCII only; Б/б and Č/č must match too."""
+    init_db(db_path)
+    add_word(db_path, cs="Čas", uk="Божа", ru="Бабушка")
+    add_word(db_path, cs="pes", uk="собака", ru="пёс")
+    # "собака" also contains "б", so both rows match the single letter.
+    for query in ("б", "Б"):
+        assert count_words(db_path, query) == 2, query
+        assert {w.cs for w in search_words(db_path, query)} == {"Čas", "pes"}
+    for query in ("бабуш", "БАБУШ", "божа", "Божа"):
+        assert any(w.cs == "Čas" for w in search_words(db_path, query)), query
+        assert count_words(db_path, query) == 1, query
+    for query in ("č", "ČAS"):
+        assert any(w.cs == "Čas" for w in search_words(db_path, query)), query
+    assert search_words(db_path, "Щ") == []
+
+
+def test_search_treats_wildcards_literally(db_path):
+    init_db(db_path)
+    add_word(db_path, cs="kočka")
+    assert search_words(db_path, "%") == []
+    assert search_words(db_path, "_") == []
+
+
+def test_search_prefix_ranked_first_cyrillic(db_path):
+    init_db(db_path)
+    add_word(db_path, cs="x", ru="дом")
+    add_word(db_path, cs="y", ru="Домик")
+    results = search_words(db_path, "ДОМ")
+    assert {w.cs for w in results} == {"x", "y"}
+    assert count_words(db_path, "ДОМ") == 2
+
+
+def test_identity_is_unicode_case_insensitive(db_path):
+    """Čas and čas are one word: the live unique index must reject it."""
+    import sqlite3 as _sqlite3
+    init_db(db_path)
+    add_word(db_path, cs="Čas")
+    with pytest.raises(_sqlite3.IntegrityError):
+        add_word(db_path, cs="čas")
+    with pytest.raises(_sqlite3.IntegrityError):
+        add_word(db_path, cs="ČAS")  # any case variant is the same identity
+    assert count_words(db_path) == 1
+    add_word(db_path, cs="čas-jiný")  # different word is fine
+    assert count_words(db_path) == 2

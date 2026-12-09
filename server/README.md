@@ -60,8 +60,8 @@ Server běží na `ghelgenserver` (Debian 13) přes systemd + venv:
 | Data | `/opt/slovnik-sync/data/server.db` (uživatel `slovnik-sync`) |
 | Token | `/opt/slovnik-sync/.env` (chmod 600) |
 | Služba | `systemctl {status,restart} slovnik-sync` — poslouchá jen `127.0.0.1:8000` |
-| TLS vstup | `tailscale serve --bg --https=8443 http://127.0.0.1:8000` (jen tailnet) |
-| URL pro klienty | `https://ghelgenserver-1.taile8591e.ts.net:8443` |
+| TLS vstup | `tailscale serve --bg --https=8445 http://127.0.0.1:8000` (jen tailnet) |
+| URL pro klienty | `https://ghelgenserver-1.taile8591e.ts.net:8445` |
 | Zálohy | `slovnik-sync-backup.timer` → `/opt/slovnik-sync/backups` (30 dní, integrity check) |
 | NTP | `systemd-timesyncd`, `NTPSynchronized=yes` (LWW závisí na čase) |
 
@@ -95,9 +95,9 @@ izolovaně, legacy endpointy fungují, TLS přes tailnet.
 2. `docker compose up -d --build`.
 3. Omez publish portu na tailnet IP stroje (viz komentář v compose), nebo
    nech port zavřený a použij `tailscale serve` (přidá TLS):
-   `tailscale serve --bg --https=8443 http://127.0.0.1:8000`.
+   `tailscale serve --bg --https=8445 http://127.0.0.1:8000`.
 4. Na klientech nastav URL serveru, např.
-   `https://ghelgenserver-1.taile8591e.ts.net:8443` (MagicDNS + TLS, provoz
+   `https://ghelgenserver-1.taile8591e.ts.net:8445` (MagicDNS + TLS, provoz
    jde přes WireGuard, nikdy přes veřejný internet).
 
 ## Záloha a obnova

@@ -12,6 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import socket
+import sqlite3
 import threading
 import time
 
@@ -20,6 +21,24 @@ import pytest
 from slovnik.spellcheck import SpellChecker
 
 SYNC_TOKEN = "test-token-123"
+
+
+@pytest.fixture(autouse=True)
+def slov_fold_on_raw_connections(monkeypatch):
+    """Test helpers open raw ``sqlite3.connect`` handles and write to tables
+    whose identity index uses ``slov_fold``. Production code registers the
+    function in ``slovnik.db._connect`` / ``server.app.connect``; this shim
+    gives the raw test connections the same function."""
+    real_connect = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        conn.create_function("slov_fold", 1,
+                             lambda v: v.casefold() if isinstance(v, str) else v,
+                             deterministic=True)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
 
 
 @pytest.fixture(autouse=True)

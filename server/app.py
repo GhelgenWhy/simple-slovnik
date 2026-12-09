@@ -139,9 +139,17 @@ class PushPayload(BaseModel):
     rows: list[SyncRow] = Field(default_factory=list)
 
 
+def _fold(value):
+    """Same identity folding as ``slovnik.db`` (Unicode casefold)."""
+    return value.casefold() if isinstance(value, str) else value
+
+
 def connect(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
+    # ``slov_fold`` is used by the identity matching in apply_rows; the
+    # clients' expression indexes use the same function name.
+    conn.create_function("slov_fold", 1, _fold, deterministic=True)
     conn.execute("PRAGMA journal_mode = WAL")
     return conn
 
@@ -341,7 +349,7 @@ def create_app(db_path: str = DB_PATH, token: str = TOKEN) -> FastAPI:
             }
             in_key = (incoming["updated_at"], incoming["device_id"])
             local = conn.execute(
-                f"SELECT * FROM {table} WHERE {headword} = ? COLLATE NOCASE "
+                f"SELECT * FROM {table} WHERE slov_fold({headword}) = slov_fold(?) "
                 "LIMIT 1",
                 (cs,),
             ).fetchone()

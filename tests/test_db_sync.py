@@ -96,11 +96,12 @@ def test_fresh_db_gets_partial_unique_index(db_path):
     conn = sqlite3.connect(db_path)
     try:
         idx = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE name = 'idx_words_cs_live'"
+            "SELECT sql FROM sqlite_master WHERE name = 'idx_words_cs_key_live'"
         ).fetchone()
     finally:
         conn.close()
     assert idx is not None and "deleted = 0" in idx[0]
+    assert "slov_fold" in idx[0]
 
 
 def test_migration_with_legacy_duplicates_still_opens(db_path):
@@ -401,3 +402,36 @@ def test_mark_all_dirty_marks_only_live_rows(db_path):
         conn.close()
     # live "b" → dirty; tombstone "a" stays deleted (its dirty is 1 from delete)
     assert dict((r[0], (r[1], r[2])) for r in rows)["b"] == (0, 1)
+
+
+def test_apply_synced_row_matches_unicode_case_variant(db_path):
+    """A remote 'čas' must merge into the local 'Čas', not add a second word."""
+    init_db(db_path)
+    add_word(db_path, cs="Čas", uk="час")
+    result = apply_synced_row(db_path, _row(cs="čas", uk="час2",
+                                            updated_at="2099-01-01 00:00:00"))
+    assert result in ("updated", "applied", "replaced"), result
+    live = list_words(db_path)
+    assert len(live) == 1
+    assert live[0].uk == "час2"
+
+
+def test_migration_replaces_ascii_only_identity_index(db_path):
+    """A DB created before this fix has the NOCASE index; it is upgraded."""
+    init_db(db_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("DROP INDEX idx_words_cs_key_live")
+        conn.execute("CREATE UNIQUE INDEX idx_words_cs_live ON words(cs COLLATE NOCASE) WHERE deleted = 0")
+        conn.commit()
+    finally:
+        conn.close()
+    init_db(db_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        names = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index'")}
+    finally:
+        conn.close()
+    assert "idx_words_cs_key_live" in names
+    assert "idx_words_cs_live" not in names

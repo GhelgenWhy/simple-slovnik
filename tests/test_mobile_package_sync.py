@@ -14,6 +14,9 @@ def test_mobile_package_copy_is_current():
     result = subprocess.run(
         [sys.executable, str(SCRIPT), "--check"],
         capture_output=True, text=True,
+        # pytest's fd capture leaves stdin invalid on Windows; a child
+        # process inheriting it fails with WinError 6 before it starts.
+        stdin=subprocess.DEVNULL,
         # The tool prints UTF-8 (arrows, Czech); decode it as such.
         encoding="utf-8", errors="replace",
     )
@@ -35,6 +38,7 @@ def test_update_tool_survives_cp1251_console():
     result = subprocess.run(
         [sys.executable, str(SCRIPT), "--check"],
         capture_output=True, text=True, env=env,
+        stdin=subprocess.DEVNULL,
         encoding="utf-8", errors="replace",
     )
     assert result.returncode == 0, result.stderr

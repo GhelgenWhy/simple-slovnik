@@ -50,11 +50,12 @@ def test_init_db_creates_en_live_unique_index(db_path):
     conn = sqlite3.connect(db_path)
     try:
         idx = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE name = 'idx_words_en_live'"
+            "SELECT sql FROM sqlite_master WHERE name = 'idx_words_en_key_live'"
         ).fetchone()
     finally:
         conn.close()
     assert idx is not None
+    assert "slov_fold(en)" in idx[0]
     assert "deleted = 0" in idx[0]
 
 

@@ -56,7 +56,7 @@ def check_db(db_path: str, checker: SpellChecker | None = None,
     # prevents these, but CSV imports may have bypassed it historically).
     seen: dict[str, list[int]] = {}
     for w in words:
-        seen.setdefault(w.cs.strip().lower(), []).append(w.id)
+        seen.setdefault(w.cs.strip().casefold(), []).append(w.id)
     dup_ids = {wid for ids in seen.values() if len(ids) > 1 for wid in ids}
 
     analyze = analyzer(lang)  # Czech or English headword rules

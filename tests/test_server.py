@@ -148,3 +148,23 @@ def test_empty_cs_row_is_skipped(store):
     resp = client.post("/sync/push", headers=AUTH, json={
         "rows": [{"cs": "  ", "device_id": "d1"}]})
     assert resp.json()["skipped"] == 1
+
+
+def test_push_matches_unicode_case_variant(store):
+    """'čas' from one device and 'Čas' from another are the same word."""
+    client = TestClient(create_app(store, token="tajne"))
+    first = client.post("/sync/push", headers=AUTH, json={
+        "device_id": "d1",
+        "rows": [{"cs": "Čas", "uk": "час", "updated_at": "2026-09-13 10:00:00",
+                  "device_id": "d1"}],
+    })
+    assert first.json()["applied"] == 1
+    second = client.post("/sync/push", headers=AUTH, json={
+        "device_id": "d2",
+        "rows": [{"cs": "čas", "uk": "час2", "updated_at": "2026-09-13 11:00:00",
+                  "device_id": "d2"}],
+    })
+    body = second.json()
+    assert body["applied"] == 1 and body["conflicts"] == []
+    info = client.get("/sync/info", headers=AUTH).json()
+    assert info["languages"]["cs"]["words"] == 1

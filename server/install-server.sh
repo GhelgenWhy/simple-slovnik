@@ -10,7 +10,7 @@
 #   ssh root@HOST 'bash /root/slovnik-server-release/install-server.sh'
 #
 # After it finishes, open the Sync dialog on the clients and point them at
-# https://<hostname>.<tailnet>.ts.net:8443 with the token from
+# https://<hostname>.<tailnet>.ts.net:8445 with the token from
 # /opt/slovnik-sync/.env (never printed by this script).
 set -euo pipefail
 
@@ -65,7 +65,7 @@ systemctl enable --now slovnik-sync
 systemctl enable --now slovnik-sync-backup.timer
 
 echo "== 7/8 Tailscale serve (stávající mapování zůstávají)"
-tailscale serve --bg --https=8443 http://127.0.0.1:8000
+tailscale serve --bg --https=8445 http://127.0.0.1:8000
 tailscale serve status
 
 echo "== 8/8 ověření"
@@ -81,4 +81,4 @@ curl -fsS -H "Authorization: Bearer $TOKEN_VALUE" \
   http://127.0.0.1:8000/sync/info | head -c 400 && echo
 echo
 echo "Hotovo. Klienti: https://$(tailscale status --json \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))'):8443"
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))'):8445"

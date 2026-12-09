@@ -16,7 +16,7 @@ Safety rails:
 Usage::
 
     python tools/seed_server.py --db data/slovnik.db \
-        --url https://HOST.ts.net:8443 --token-file /path/to/token.txt
+        --url https://HOST.ts.net:8445 --token-file /path/to/token.txt
     python tools/seed_server.py ... --langs cs,en --yes
 """
 from __future__ import annotations

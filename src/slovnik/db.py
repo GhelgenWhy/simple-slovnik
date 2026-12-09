@@ -146,11 +146,20 @@ _BUMP_UPDATED_AT = (
 )
 
 
+def _fold(value):
+    """Unicode case folding for SQL: SQLite's ``COLLATE NOCASE`` and ``LIKE``
+    only fold ASCII, so Cyrillic/Czech letters (``Б``/``б``, ``Č``/``č``)
+    would never match. ``casefold`` covers every script."""
+    return value.casefold() if isinstance(value, str) else value
+
+
 def _connect(db_path: str) -> sqlite3.Connection:
-    """Open a connection with row access by name."""
+    """Open a connection with row access by name and the ``slov_fold``
+    SQL function registered (used by search, see :func:`search_words`)."""
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
+    conn.create_function("slov_fold", 1, _fold, deterministic=True)
     return conn
 
 
@@ -199,27 +208,39 @@ def _migrate(conn: sqlite3.Connection) -> None:
         if name not in en_cols:
             conn.execute(f"ALTER TABLE words_en ADD COLUMN {name} {ddl}")
     conn.executescript(AUX_SCHEMA)
-    _create_live_unique_index(conn, "words", "cs", "idx_words_cs_live")
-    _create_live_unique_index(conn, "words_en", "en", "idx_words_en_live")
+    _create_live_unique_index(conn, "words", "cs", "idx_words_cs_key_live")
+    _create_live_unique_index(conn, "words_en", "en", "idx_words_en_key_live")
+
+
+# Index names of the previous identity index (``COLLATE NOCASE``, ASCII
+# only). Dropped by the migration and replaced by ``*_key_live`` below.
+_OLD_LIVE_INDEXES = {"idx_words_cs_live": "words", "idx_words_en_live": "words_en"}
 
 
 def _create_live_unique_index(conn: sqlite3.Connection, table: str,
                               headword: str, index_name: str) -> None:
-    """Enforce one live row per headword — but only when the data allows it.
+    """Enforce one live row per headword identity (Unicode case-folded).
 
-    A legacy database that already contains duplicates (historical CSV
-    imports could bypass the old constraint) must still open; ``db_check``
-    reports the duplicates and the index can be created after a cleanup.
+    The identity is ``slov_fold(headword)``: ``Čas`` and ``čas`` are the same
+    word. The index is partial (``deleted = 0``) so a tombstone never blocks
+    re-adding a word. An expression index needs the registered ``slov_fold``
+    function, which every connection (desktop, phone, server) provides.
+
+    A database that already contains duplicates by this identity must still
+    open; ``db_check`` reports them and the index is created after cleanup.
     """
+    for old, old_table in _OLD_LIVE_INDEXES.items():
+        if old_table == table:
+            conn.execute(f"DROP INDEX IF EXISTS {old}")
     dup = conn.execute(
         f"SELECT 1 FROM {table} WHERE deleted = 0 "
-        f"GROUP BY {headword} COLLATE NOCASE HAVING COUNT(*) > 1 LIMIT 1"
+        f"GROUP BY slov_fold({headword}) HAVING COUNT(*) > 1 LIMIT 1"
     ).fetchone()
     if dup is not None:
         return
     conn.execute(
         f"CREATE UNIQUE INDEX IF NOT EXISTS {index_name} "
-        f"ON {table}({headword} COLLATE NOCASE) WHERE deleted = 0"
+        f"ON {table}(slov_fold({headword})) WHERE deleted = 0"
     )
 
 
@@ -327,7 +348,7 @@ def update_word(db_path: str, word_id: int, lang: str = "cs", **fields) -> None:
     words on the server. A rename onto an already existing live headword
     raises ``sqlite3.IntegrityError`` and rolls everything back. A
     case-only change (``kočka`` → ``Kočka``) updates in place — it is the
-    same identity for the server (COLLATE NOCASE), no tombstone needed.
+    same identity for the server (slov_fold), no tombstone needed.
     """
     L = get_language(lang)
     sets = {k: v for k, v in fields.items() if k in _UPDATABLE_FIELDS}
@@ -403,7 +424,7 @@ def list_words(db_path: str, limit: int = 500, offset: int = 0,
         rows = conn.execute(
             f"SELECT {', '.join(cols)} FROM {L.table} "
             "WHERE deleted = 0 "
-            f"ORDER BY {L.headword} COLLATE NOCASE, id LIMIT ? OFFSET ?",
+            f"ORDER BY slov_fold({L.headword}), id LIMIT ? OFFSET ?",
             (limit, offset),
         ).fetchall()
         return [_row_to_word(r, L.headword) for r in rows]
@@ -420,12 +441,13 @@ def count_words(db_path: str, query: str = "", lang: str = "cs") -> int:
                 f"SELECT COUNT(*) AS n FROM {L.table} WHERE deleted = 0"
             ).fetchone()
             return row["n"]
-        pat = f"%{query}%"
+        q = _fold(query)
         row = conn.execute(
             f"SELECT COUNT(*) AS n FROM {L.table} WHERE deleted = 0 AND ("
-            f"    {hw} LIKE ? COLLATE NOCASE OR uk LIKE ? COLLATE NOCASE "
-            "OR ru LIKE ? COLLATE NOCASE)",
-            (pat, pat, pat),
+            f"    instr(slov_fold({hw}), ?) > 0 "
+            "    OR instr(slov_fold(uk), ?) > 0 "
+            "    OR instr(slov_fold(ru), ?) > 0)",
+            (q, q, q),
         ).fetchone()
         return row["n"]
 
@@ -443,7 +465,7 @@ def iter_words(db_path: str, include_deleted: bool = False,
         sql = f"SELECT {', '.join(cols)} FROM {L.table}"
         if not include_deleted:
             sql += " WHERE deleted = 0"
-        cursor = conn.execute(sql + f" ORDER BY {L.headword} COLLATE NOCASE")
+        cursor = conn.execute(sql + f" ORDER BY slov_fold({L.headword}), id")
         for row in cursor:
             yield _row_to_word(row, L.headword)
     finally:
@@ -465,20 +487,22 @@ def search_words(db_path: str, query: str, limit: int = 100,
     L = get_language(lang)
     hw = L.headword
     cols = _physical_cols(hw)
-    pat = f"%{query}%"
-    prefix_pat = f"{query}%"
+    # Both sides go through the same Unicode folding (``slov_fold`` in SQL,
+    # ``_fold`` here), so Б/б, Č/č, Ї/ї... match regardless of case. Plain
+    # ``instr`` instead of LIKE: no wildcard characters (% _) in user input.
+    q = _fold(query)
     with _db(db_path) as conn:
         rows = conn.execute(
             f"SELECT {', '.join(cols)} FROM {L.table} "
             "WHERE deleted = 0 AND ("
-            f"    {hw} LIKE ? COLLATE NOCASE "
-            " OR uk LIKE ? COLLATE NOCASE "
-            " OR ru LIKE ? COLLATE NOCASE) "
+            f"    instr(slov_fold({hw}), ?) > 0 "
+            "    OR instr(slov_fold(uk), ?) > 0 "
+            "    OR instr(slov_fold(ru), ?) > 0) "
             "ORDER BY "
-            f"    CASE WHEN {hw} LIKE ? COLLATE NOCASE THEN 0 ELSE 1 END, "
-            f"    {hw} COLLATE NOCASE, id "
+            f"    CASE WHEN substr(slov_fold({hw}), 1, ?) = ? THEN 0 ELSE 1 END, "
+            f"    slov_fold({hw}), id "
             "LIMIT ? OFFSET ?",
-            (pat, pat, pat, prefix_pat, limit, offset),
+            (q, q, q, len(q), q, limit, offset),
         ).fetchall()
         return [_row_to_word(r, hw) for r in rows]
 
@@ -728,7 +752,7 @@ def apply_synced_row(db_path: str, row: dict,
         # can share the same headword, and the live one is the row to merge into.
         local = conn.execute(
             f"SELECT {', '.join(cols)} FROM {table} "
-            f"WHERE {hw} = ? COLLATE NOCASE "
+            f"WHERE slov_fold({hw}) = slov_fold(?) "
             "ORDER BY deleted ASC, id ASC LIMIT 1",
             (head,),
         ).fetchone()

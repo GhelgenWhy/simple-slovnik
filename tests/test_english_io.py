@@ -27,7 +27,7 @@ def test_export_en_csv_uses_en_header(db):
     csv = str(Path(db).with_suffix(".csv"))
     assert export_csv(db, csv, lang="en") == 1
     lines = Path(csv).read_text(encoding="utf-8").splitlines()
-    assert lines[0] == "en,uk,ru,pos,note"
+    assert lines[0] == "en,uk,ru,pos,note,status"
     assert "apple" in lines[1]
     assert "яблуко" in lines[1]
 

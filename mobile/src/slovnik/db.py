@@ -24,6 +24,14 @@ Sync-related schema (docs/MOBILE_PLAN.md, Phase 1):
 - ``sync_state``     — key/value store (``last_sync_at``, ``device_id``);
 - ``sync_conflicts`` — locally lost versions, kept for the conflict UI.
 
+Knowledge status (``words.status``) is a stable code — ``unknown`` /
+``learning`` / ``known``, see :mod:`slovnik.models` — not the interface
+text. It is added by an idempotent migration with a ``'unknown'`` default,
+so every word that existed before the field simply reads as "not learned
+yet", and it travels through sync like any other column: a server or client
+that predates it simply never sends the key, which :func:`apply_synced_row`
+treats as "keep the local value".
+
 Live rows are deduplicated by the headword with a *partial* unique index
 (``WHERE deleted = 0``) so that tombstones never block re-adding a word.
 Legacy databases with a table-level ``UNIQUE(cs)`` are rebuilt in place.
@@ -51,7 +59,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .lang import get_language
-from .models import Word
+from .models import DEFAULT_STATUS, STATUSES, Word, normalize_status
 
 
 WORDS_TABLE_SQL = """
@@ -62,6 +70,7 @@ CREATE TABLE IF NOT EXISTS words (
     ru TEXT DEFAULT '',
     pos TEXT DEFAULT '',
     note TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'unknown',
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
     deleted INTEGER NOT NULL DEFAULT 0,
@@ -83,6 +92,7 @@ CREATE TABLE IF NOT EXISTS words_en (
     ru TEXT DEFAULT '',
     pos TEXT DEFAULT '',
     note TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'unknown',
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
     deleted INTEGER NOT NULL DEFAULT 0,
@@ -100,6 +110,8 @@ CREATE INDEX IF NOT EXISTS idx_words_ru ON words(ru COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS idx_words_en_en ON words_en(en COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS idx_words_en_uk ON words_en(uk COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS idx_words_en_ru ON words_en(ru COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_words_status ON words(status);
+CREATE INDEX IF NOT EXISTS idx_words_en_status ON words_en(status);
 CREATE TABLE IF NOT EXISTS sync_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -128,15 +140,19 @@ CREATE TABLE IF NOT EXISTS words (
 """
 
 # Columns added after the first release: (name, ALTER TABLE fragment).
+# ``status`` is not a sync bookkeeping column but arrives the same way, so
+# every database generation (fresh, legacy, pre-status) ends up identical.
 _SYNC_COLUMNS = (
     ("deleted", "INTEGER NOT NULL DEFAULT 0"),
     ("device_id", "TEXT NOT NULL DEFAULT ''"),
     ("dirty", "INTEGER NOT NULL DEFAULT 0"),
     ("revision", "INTEGER NOT NULL DEFAULT 0"),
+    ("status", "TEXT NOT NULL DEFAULT 'unknown'"),
 )
 
-_WORD_COLUMNS = ("id", "cs", "uk", "ru", "pos", "note", "created_at",
-                 "updated_at", "deleted", "device_id", "dirty", "revision")
+_WORD_COLUMNS = ("id", "cs", "uk", "ru", "pos", "note", "status",
+                 "created_at", "updated_at", "deleted", "device_id",
+                 "dirty", "revision")
 
 # Strictly increasing per-row version stamp (see module docstring).
 _BUMP_UPDATED_AT = (
@@ -262,8 +278,24 @@ def init_db(db_path: str) -> None:
 
 def _physical_cols(headword: str) -> tuple[str, ...]:
     """Physical column list of a vocabulary table, headword column first."""
-    return ("id", headword, "uk", "ru", "pos", "note", "created_at",
+    return ("id", headword, "uk", "ru", "pos", "note", "status", "created_at",
             "updated_at", "deleted", "device_id", "dirty", "revision")
+
+
+def _row_status(row: sqlite3.Row) -> str:
+    """Status of a row, exactly as stored.
+
+    Reads are deliberately *not* normalised here: the read-only audit must
+    be able to report a corrupted value instead of silently seeing it as
+    ``unknown``. Every consumer that shows or compares the status goes
+    through :func:`normalize_status`; a handle opened before the migration
+    ran (``db_check`` on a legacy file) reads as the default.
+    """
+    try:
+        value = row["status"]
+    except (IndexError, KeyError):
+        return DEFAULT_STATUS
+    return value if isinstance(value, str) and value else DEFAULT_STATUS
 
 
 def _row_to_word(row: sqlite3.Row | None, headword: str) -> Word | None:
@@ -276,6 +308,7 @@ def _row_to_word(row: sqlite3.Row | None, headword: str) -> Word | None:
         ru=row["ru"],
         pos=row["pos"],
         note=row["note"],
+        status=_row_status(row),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         deleted=row["deleted"],
@@ -298,20 +331,23 @@ def add_word(
     pos: str = "",
     note: str = "",
     lang: str = "cs",
+    status: str = DEFAULT_STATUS,
 ) -> int:
     """Insert a new word into ``lang``'s table. Returns the new id.
 
     ``cs`` is the headword regardless of language (``Word.cs`` is the
     canonical headword field; English words land in ``words_en.en``).
+    ``status`` is normalised to a valid code (:func:`normalize_status`), so
+    an unknown/empty value becomes ``unknown`` instead of an error.
     The row is marked ``dirty`` (revision 1) so a future sync client picks
     it up.
     """
     L = get_language(lang)
     with _db(db_path) as conn:
         cur = conn.execute(
-            f"INSERT INTO {L.table} ({L.headword}, uk, ru, pos, note, "
-            "dirty, revision) VALUES (?, ?, ?, ?, ?, 1, 1)",
-            (cs, uk, ru, pos, note),
+            f"INSERT INTO {L.table} ({L.headword}, uk, ru, pos, note, status, "
+            "dirty, revision) VALUES (?, ?, ?, ?, ?, ?, 1, 1)",
+            (cs, uk, ru, pos, note, normalize_status(status)),
         )
         return cur.lastrowid
 
@@ -330,7 +366,7 @@ def get_word(db_path: str, word_id: int, include_deleted: bool = False,
 
 
 # Fields that update_word will accept.
-_UPDATABLE_FIELDS = ("cs", "uk", "ru", "pos", "note")
+_UPDATABLE_FIELDS = ("cs", "uk", "ru", "pos", "note", "status")
 
 
 def update_word(db_path: str, word_id: int, lang: str = "cs", **fields) -> None:
@@ -340,6 +376,10 @@ def update_word(db_path: str, word_id: int, lang: str = "cs", **fields) -> None:
     ``cs`` in ``fields`` is the headword (mapped to the language's headword
     column). Unknown field names are silently ignored. Calling with no
     fields is a no-op.
+
+    ``status`` is normalised like in :func:`add_word`; a status change is a
+    normal edit, so it bumps ``updated_at``/``revision`` and marks the row
+    ``dirty`` for the next push.
 
     **Renaming** (headword change) keeps the sync protocol's headword
     identity: in the same transaction the old name is stored as a tombstone
@@ -354,6 +394,8 @@ def update_word(db_path: str, word_id: int, lang: str = "cs", **fields) -> None:
     sets = {k: v for k, v in fields.items() if k in _UPDATABLE_FIELDS}
     if not sets:
         return
+    if "status" in sets:
+        sets["status"] = normalize_status(sets["status"])
     hw = L.headword
     if hw != "cs" and "cs" in sets:
         sets[hw] = sets.pop("cs")
@@ -413,43 +455,76 @@ def delete_word(db_path: str, word_id: int, hard: bool = False,
             )
 
 
+def _status_clause(status: str | None) -> tuple[str, list]:
+    """SQL fragment + params for an optional status filter."""
+    if status is None:
+        return "", []
+    return " AND status = ?", [normalize_status(status)]
+
+
 def list_words(db_path: str, limit: int = 500, offset: int = 0,
-               lang: str = "cs") -> list[Word]:
+               lang: str = "cs", status: str | None = None) -> list[Word]:
     """Return live (non-deleted) words of ``lang``, sorted by its
     headword (case-insensitive), capped at ``limit`` (``offset`` for
-    paging)."""
+    paging). ``status`` restricts the result to one knowledge status."""
     L = get_language(lang)
     cols = _physical_cols(L.headword)
+    clause, params = _status_clause(status)
     with _db(db_path) as conn:
         rows = conn.execute(
             f"SELECT {', '.join(cols)} FROM {L.table} "
-            "WHERE deleted = 0 "
-            f"ORDER BY slov_fold({L.headword}), id LIMIT ? OFFSET ?",
-            (limit, offset),
+            "WHERE deleted = 0" + clause +
+            f" ORDER BY slov_fold({L.headword}), id LIMIT ? OFFSET ?",
+            (*params, limit, offset),
         ).fetchall()
         return [_row_to_word(r, L.headword) for r in rows]
 
 
-def count_words(db_path: str, query: str = "", lang: str = "cs") -> int:
+def count_words(db_path: str, query: str = "", lang: str = "cs",
+                status: str | None = None) -> int:
     """Number of live words of ``lang`` (optionally matching ``query``,
-    same matching as :func:`search_words`)."""
+    same matching as :func:`search_words`, and/or one ``status``)."""
     L = get_language(lang)
     hw = L.headword
+    clause, params = _status_clause(status)
     with _db(db_path) as conn:
         if not query.strip():
             row = conn.execute(
                 f"SELECT COUNT(*) AS n FROM {L.table} WHERE deleted = 0"
+                + clause,
+                params,
             ).fetchone()
             return row["n"]
         q = _fold(query)
         row = conn.execute(
-            f"SELECT COUNT(*) AS n FROM {L.table} WHERE deleted = 0 AND ("
+            f"SELECT COUNT(*) AS n FROM {L.table} WHERE deleted = 0" + clause
+            + " AND ("
             f"    instr(slov_fold({hw}), ?) > 0 "
             "    OR instr(slov_fold(uk), ?) > 0 "
             "    OR instr(slov_fold(ru), ?) > 0)",
-            (q, q, q),
+            (*params, q, q, q),
         ).fetchone()
         return row["n"]
+
+
+def count_by_status(db_path: str, lang: str = "cs") -> dict[str, int]:
+    """Live-word count per knowledge status, for the filter buttons.
+
+    Every valid code is present (``0`` when nothing has it). A row whose
+    stored code is not valid is counted as ``unknown`` so the numbers on the
+    buttons always add up to :func:`count_words`; ``db_check`` reports such
+    rows separately.
+    """
+    L = get_language(lang)
+    counts = {code: 0 for code in STATUSES}
+    with _db(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT status, COUNT(*) AS n FROM {L.table} "
+            "WHERE deleted = 0 GROUP BY status"
+        ).fetchall()
+    for row in rows:
+        counts[normalize_status(row["status"])] += row["n"]
+    return counts
 
 
 def iter_words(db_path: str, include_deleted: bool = False,
@@ -473,20 +548,23 @@ def iter_words(db_path: str, include_deleted: bool = False,
 
 
 def search_words(db_path: str, query: str, limit: int = 100,
-                 offset: int = 0, lang: str = "cs") -> list[Word]:
+                 offset: int = 0, lang: str = "cs",
+                 status: str | None = None) -> list[Word]:
     """Case-insensitive substring search over ``lang``'s headword/uk/ru
-    (live words only).
+    (live words only), optionally restricted to one knowledge ``status``.
 
     An empty / whitespace-only query returns ``list_words``. Rows whose
     headword starts with the query are ranked first; the rest are ordered
     by the headword (case-insensitive).
     """
     if not query.strip():
-        return list_words(db_path, limit, offset=offset, lang=lang)
+        return list_words(db_path, limit, offset=offset, lang=lang,
+                          status=status)
 
     L = get_language(lang)
     hw = L.headword
     cols = _physical_cols(hw)
+    clause, params = _status_clause(status)
     # Both sides go through the same Unicode folding (``slov_fold`` in SQL,
     # ``_fold`` here), so Б/б, Č/č, Ї/ї... match regardless of case. Plain
     # ``instr`` instead of LIKE: no wildcard characters (% _) in user input.
@@ -494,7 +572,7 @@ def search_words(db_path: str, query: str, limit: int = 100,
     with _db(db_path) as conn:
         rows = conn.execute(
             f"SELECT {', '.join(cols)} FROM {L.table} "
-            "WHERE deleted = 0 AND ("
+            "WHERE deleted = 0" + clause + " AND ("
             f"    instr(slov_fold({hw}), ?) > 0 "
             "    OR instr(slov_fold(uk), ?) > 0 "
             "    OR instr(slov_fold(ru), ?) > 0) "
@@ -502,7 +580,7 @@ def search_words(db_path: str, query: str, limit: int = 100,
             f"    CASE WHEN substr(slov_fold({hw}), 1, ?) = ? THEN 0 ELSE 1 END, "
             f"    slov_fold({hw}), id "
             "LIMIT ? OFFSET ?",
-            (q, q, q, len(q), q, limit, offset),
+            (*params, q, q, q, len(q), q, limit, offset),
         ).fetchall()
         return [_row_to_word(r, hw) for r in rows]
 
@@ -723,6 +801,11 @@ def apply_synced_row(db_path: str, row: dict,
     with unpushed local edits: they always beat the remote version, no
     matter the timestamps, and stay ``dirty`` for the next push.
 
+    ``status`` is applied when the server sends it. A server that predates
+    the field sends no ``status`` key: the current local value is then kept
+    on update (a marked word is never silently reset) and a newly inserted
+    row starts as ``unknown``.
+
     A dirty local row that loses to the remote version (``keep_dirty_local
     =False``) is first saved to ``sync_conflicts`` so the user can still
     recover it. Local ``revision`` is not bumped by remote applies — it
@@ -745,6 +828,11 @@ def apply_synced_row(db_path: str, row: dict,
         "deleted": 1 if row.get("deleted") else 0,
         "device_id": row.get("device_id") or "",
     }
+    # ``status`` is newer than the protocol: a server (or a row archived by
+    # one) that predates it sends no key at all. Missing/empty therefore
+    # means "no opinion", NOT "reset to unknown" — otherwise a sync against
+    # an old server would wipe every status the user set on this device.
+    remote_status = row.get("status")
     in_key = _lww_key(incoming["updated_at"], incoming["device_id"])
 
     with _db(db_path) as conn:
@@ -756,6 +844,12 @@ def apply_synced_row(db_path: str, row: dict,
             "ORDER BY deleted ASC, id ASC LIMIT 1",
             (head,),
         ).fetchone()
+
+        if remote_status:
+            incoming["status"] = normalize_status(remote_status)
+        else:
+            incoming["status"] = (_row_status(local) if local is not None
+                                  else DEFAULT_STATUS)
 
         if local is not None and expected_revision is not None \
                 and local["revision"] != expected_revision:

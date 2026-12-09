@@ -10,6 +10,12 @@ changing between Flet versions and broke rendering in 0.86):
   spelling for English) as the desktop. Lists page in („Načíst další“) and
   show the result count instead of silently capping at 1000; the search
   field is debounced.
+- **Knowledge status** (🔴 Nevím / 🟡 Tak nějak / 🟢 Umím) — a row of chips
+  under the search field filters the list (combined with search + paging,
+  with counts), the colour marker on every card is tappable and cycles the
+  status without opening the editor, and the editor has its own selector.
+  Only the stable codes (``unknown``/``learning``/``known``) are stored and
+  synced; the Czech labels exist only in this file.
 - **Sync** — server URL in the DB + bearer token in Android Keystore and
   manual ⬇ Pull / ⬆ Push / ⬆⬆ Nahrat vše buttons with the SAME semantics
   as the desktop: pull = the device's unpushed edits win (and the skipped
@@ -39,6 +45,7 @@ from slovnik import db
 from slovnik.analyzers import analyzer
 from slovnik.db import (
     add_word,
+    count_by_status,
     count_dirty,
     count_words,
     delete_word,
@@ -53,6 +60,8 @@ from slovnik.db import (
 from slovnik.import_export import export_csv, import_csv
 from slovnik.issues import KIND_LABELS
 from slovnik.lang import get_language
+from slovnik.models import (DEFAULT_STATUS, STATUS_EMOJI, STATUSES,
+                            normalize_status)
 from slovnik.paths import default_db_path, find_dict_dir, find_legacy_db_path
 from slovnik.spellcheck import SpellChecker
 from slovnik.sync import SyncClient, SyncError
@@ -67,6 +76,15 @@ SEARCH_DEBOUNCE_MS = 250
 
 # Labels for issue kinds that are not in the shared Czech-focused map.
 _EXTRA_KIND_LABELS = {"alphabet": "алфавіт", "spelling": "орфографія"}
+
+# Czech labels of the knowledge-status codes (the desktop uses Ukrainian).
+# The codes themselves live in ``slovnik.models`` and are what is stored.
+_STATUS_LABELS = {
+    "unknown": "🔴 Nevím",
+    "learning": "🟡 Tak nějak",
+    "known": "🟢 Umím",
+}
+_STATUS_ALL = "Vše"
 
 _SEVERITY_COLOR = {
     "error": ft.Colors.RED_600,
@@ -111,6 +129,7 @@ class SlovnikApp:
         self._checkers: dict[str, SpellChecker | None] = {}
         self._loaded = 0                     # rows currently shown in the list
         self._list_total = 0
+        self._status_filter: str | None = None   # None = all statuses
         self._search_timer: threading.Timer | None = None
         self._syncing = False
         self.current_screen = "list"
@@ -270,13 +289,54 @@ class SlovnikApp:
     # words screen
     # ------------------------------------------------------------------
     def _words_tab(self) -> ft.Control:
+        # The chip row is rebuilt in place by _refresh_status_chips() so the
+        # active chip and the counts stay right after any edit.
+        self.filter_row = ft.Row([], spacing=6, scroll=ft.ScrollMode.AUTO)
         self._reset_list(update_page=False)
         return ft.Column([
             self.search,
+            self.filter_row,
             ft.Row([self.count_label], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
             ft.Container(content=self.list_view, expand=True),
             self.load_more_btn,
         ], expand=True, spacing=8)
+
+    # ----- knowledge-status filter chips -----
+    def _status_chip(self, code: str | None, label: str,
+                     count: int) -> ft.Control:
+        active = self._status_filter == code
+        return ft.TextButton(
+            f"{label} ({count})",
+            on_click=lambda e, c=code: self._set_status_filter(c),
+            style=ft.ButtonStyle(
+                bgcolor=ft.Colors.SECONDARY_CONTAINER if active else None,
+                color=(ft.Colors.ON_SECONDARY_CONTAINER if active else None),
+                padding=ft.Padding.symmetric(horizontal=8),
+            ),
+        )
+
+    def _refresh_status_chips(self) -> None:
+        row = getattr(self, "filter_row", None)
+        if row is None:
+            return
+        counts = count_by_status(self.db_path, self.current_lang)
+        chips = [self._status_chip(None, _STATUS_ALL, sum(counts.values()))]
+        for code in STATUSES:
+            chips.append(self._status_chip(code, _STATUS_LABELS[code],
+                                           counts.get(code, 0)))
+        row.controls = chips
+
+    def _set_status_filter(self, code: str | None) -> None:
+        self._status_filter = normalize_status(code) if code else None
+        self._reset_list()
+
+    def _cycle_status(self, word_id: int, current: str) -> None:
+        """Tap on a card's marker: unknown → learning → known → unknown."""
+        code = normalize_status(current)
+        nxt = STATUSES[(STATUSES.index(code) + 1) % len(STATUSES)]
+        update_word(self.db_path, word_id, lang=self.current_lang, status=nxt)
+        self._snack(f"{STATUS_EMOJI[nxt]} {_STATUS_LABELS[nxt]}")
+        self._refresh_list()
 
     def _reset_list(self, update_page: bool = True) -> None:
         self._refresh_list(update_page=update_page, append=False)
@@ -291,9 +351,11 @@ class SlovnikApp:
         query = self._query()
         if query:
             return search_words(self.db_path, query, limit=limit,
-                                offset=offset, lang=self.current_lang)
+                                offset=offset, lang=self.current_lang,
+                                status=self._status_filter)
         return list_words(self.db_path, limit=limit, offset=offset,
-                          lang=self.current_lang)
+                          lang=self.current_lang,
+                          status=self._status_filter)
 
     def _refresh_list(self, update_page: bool = True,
                       append: bool = False) -> None:
@@ -302,11 +364,16 @@ class SlovnikApp:
             self._loaded = 0
         words = self._fetch(self._loaded, PAGE_SIZE)
         if not words and self._loaded == 0:
+            if self._query():
+                empty = "Nic nenalezeno."
+            elif self._status_filter is not None:
+                empty = ("V tomto stavu zatím žádná slova — "
+                         "zkus jiný filtr.")
+            else:
+                empty = "Zatím žádná slova.\nPřidej první tlačítkem ➕"
             self.list_view.controls.append(
                 ft.Container(
-                    ft.Text("Zatím žádná slova.\nPřidej první tlačítkem ➕"
-                            if not self._query()
-                            else "Nic nenalezeno."),
+                    ft.Text(empty),
                     alignment=ft.Alignment.CENTER,
                     padding=40,
                 ))
@@ -314,10 +381,12 @@ class SlovnikApp:
             self.list_view.controls.append(self._word_tile(w))
         self._loaded += len(words)
         self._list_total = count_words(self.db_path, self._query(),
-                                       lang=self.current_lang)
+                                       lang=self.current_lang,
+                                       status=self._status_filter)
         self.count_label.value = (f"Zobrazeno {self._loaded} z {self._list_total}"
                                   if self._list_total else "")
         self.load_more_btn.visible = self._loaded < self._list_total
+        self._refresh_status_chips()
         if update_page:
             self.page.update()
 
@@ -326,8 +395,17 @@ class SlovnikApp:
             f"🇺🇦 {w.uk}" if w.uk else "",
             f"🇷🇺 {w.ru}" if w.ru else "",
         ) if b]
+        status = normalize_status(w.status)
+        # The marker is its own tap target: change the status in place
+        # instead of opening the editor for one tap.
+        marker = ft.Container(
+            content=ft.Text(STATUS_EMOJI[status], size=18),
+            padding=ft.Padding.symmetric(horizontal=6, vertical=6),
+            tooltip=f"Stav: {_STATUS_LABELS[status]} — klepnutím změň",
+            on_click=lambda e, wid=w.id, s=status: self._cycle_status(wid, s),
+        )
         return ft.ListTile(
-            leading=ft.Text(self.lang.emoji, size=16),
+            leading=marker,
             title=ft.Text(w.cs, weight=ft.FontWeight.W_600),
             subtitle=ft.Text("  ".join(subtitle_bits)) if subtitle_bits else None,
             trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, size=16,
@@ -360,7 +438,7 @@ class SlovnikApp:
         self.ed_url = ft.TextField(
             label="URL serveru",
             value=get_sync_state(self.db_path, _URL_KEY) or "",
-            hint_text="https://…ts.net:8443",
+            hint_text="https://…ts.net:8445",
             border_radius=12,
         )
         self.ed_token = ft.TextField(
@@ -450,7 +528,10 @@ class SlovnikApp:
         for entry in entries:
             row = entry["row"]
             head = (row.get(self.lang.headword) or row.get("cs") or "?").strip()
+            raw_status = row.get("status")
             detail = "  ".join(p for p in (
+                (f"stav: {_STATUS_LABELS[normalize_status(raw_status)]}"
+                 if raw_status else ""),
                 f"uk: {row.get('uk')}" if row.get("uk") else "",
                 f"ru: {row.get('ru')}" if row.get("ru") else "",
                 f"pozn.: {row.get('note')}" if row.get("note") else "",
@@ -484,6 +565,10 @@ class SlovnikApp:
             pos=row.get("pos") or "",
             note=row.get("note") or "",
         )
+        # Only restore a status the archived version actually has: an entry
+        # saved before the field existed must not reset the current one.
+        if row.get("status"):
+            fields["status"] = row["status"]
         match = None
         for w in search_words(self.db_path, head, limit=20,
                               lang=self.current_lang):
@@ -771,9 +856,17 @@ class SlovnikApp:
         self.f_note = ft.TextField(
             label="poznámka", value=word.note if word else "",
             multiline=True, min_lines=2, max_lines=4, border_radius=12)
+        self.f_status = ft.Dropdown(
+            label="stav znalosti",
+            value=normalize_status(word.status if word else DEFAULT_STATUS),
+            options=[ft.dropdown.Option(key=code, text=_STATUS_LABELS[code])
+                     for code in STATUSES],
+            border_radius=12,
+        )
 
         controls = [
             self.f_cs, self.f_uk, self.f_ru, self.f_pos, self.f_note,
+            self.f_status,
             ft.Row([
                 ft.FilledButton("💾 Uložit", icon=ft.Icons.SAVE,
                                 on_click=lambda e: self._on_save(), expand=True),
@@ -802,6 +895,7 @@ class SlovnikApp:
             ru=(self.f_ru.value or "").strip(),
             pos=(self.f_pos.value or "").strip(),
             note=(self.f_note.value or "").strip(),
+            status=normalize_status(getattr(self.f_status, "value", None)),
         )
         try:
             if self.edit_id:

@@ -35,6 +35,10 @@ the headword (case-insensitive). Local pending changes are tracked by the
 response are marked as pushed, so an edit made while the request is in
 flight stays pending.
 
+``status`` (``unknown`` / ``learning`` / ``known``) travels as one more
+row field. It is optional on the wire: rows from a server that predates it
+carry no key, and such rows never reset a local status.
+
 State keys in ``sync_state`` (per server identity and language):
 
 ============================  ==========================================
@@ -184,8 +188,13 @@ def _validate_push_response(data: dict, sent_rows: list[dict],
     return conflicts
 
 
-_ROW_STR_FIELDS = ("uk", "ru", "pos", "note", "created_at", "updated_at",
-                   "device_id")
+# Row fields that must be text when present. ``status`` is part of the row
+# since the knowledge-status release; a server that predates it simply omits
+# the key (``row.get`` → ""), which the validator accepts and
+# ``db.apply_synced_row`` reads as "keep the local value". PROTOCOL_VERSION
+# stays 2: the change is backward compatible in both directions.
+_ROW_STR_FIELDS = ("uk", "ru", "pos", "note", "status", "created_at",
+                   "updated_at", "device_id")
 
 
 def _validate_row(row: dict, headword: str) -> None:

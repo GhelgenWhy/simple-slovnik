@@ -143,7 +143,7 @@ def test_main_window_export_writes_csv(qtbot, seeded_db, tmp_path, monkeypatch):
     from pathlib import Path
     assert Path(csv_path).exists()
     content = Path(csv_path).read_text(encoding="utf-8")
-    assert "cs,uk,ru,pos,note" in content
+    assert "cs,uk,ru,pos,note,status" in content
     assert "kočka" in content
 
 

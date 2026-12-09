@@ -19,7 +19,7 @@ def test_export_csv_creates_file_with_header(db_path_for_io):
     assert n == 0
     assert csv.exists()
     header = csv.read_text(encoding="utf-8").splitlines()[0]
-    assert header == "cs,uk,ru,pos,note"
+    assert header == "cs,uk,ru,pos,note,status"
 
 
 def test_export_csv_writes_all_words(db_path_for_io):
@@ -30,7 +30,7 @@ def test_export_csv_writes_all_words(db_path_for_io):
     n = export_csv(db_path_for_io, str(csv))
     assert n == 2
     lines = csv.read_text(encoding="utf-8").splitlines()
-    assert lines[0] == "cs,uk,ru,pos,note"
+    assert lines[0] == "cs,uk,ru,pos,note,status"
     # rows must be present (order may vary; check membership)
     assert any("kočka" in line for line in lines[1:])
     assert any("pes" in line for line in lines[1:])

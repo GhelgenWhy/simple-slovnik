@@ -26,6 +26,7 @@ from .analyzers import analyzer
 from .czech import KIND_LABELS
 from .db import iter_words
 from .lang import get_language
+from .models import STATUSES
 from .spellcheck import SpellChecker
 
 from .english import en_spellchecker
@@ -92,6 +93,10 @@ def check_db(db_path: str, checker: SpellChecker | None = None,
         if w.id in dup_ids:
             add("duplicate", "error",
                 f"Дублікат «{w.cs}» (без урахування регістру).")
+        if (w.status or "") not in STATUSES:
+            add("status", "error",
+                f"Невідомий статус «{w.status}» (дозволено: "
+                f"{', '.join(STATUSES)}).")
         if not w.uk.strip() and not w.ru.strip():
             add("translation", "info", "Немає перекладу (uk і ru порожні).")
 

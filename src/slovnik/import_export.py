@@ -1,15 +1,24 @@
-"""CSV import/export for vocabulary entries (per-language)."""
+"""CSV import/export for vocabulary entries (per-language).
+
+The ``status`` column is written on export and read on import. It is
+optional on import: a CSV produced before the field existed (or by hand)
+simply has no ``status`` column, and those rows import as ``unknown`` —
+never as an error. Values are normalised through
+:func:`slovnik.models.normalize_status`, so a stray ``"Known"`` or a typo
+degrades to ``unknown`` instead of failing the whole file.
+"""
 from __future__ import annotations
 import csv
 
 from .lang import get_language
+from .models import normalize_status
 
 # Czech field set — kept for backward compatibility (public-ish constant).
-FIELDS = ["cs", "uk", "ru", "pos", "note"]
+FIELDS = ["cs", "uk", "ru", "pos", "note", "status"]
 
 # Word attribute order for CSV rows; the headword column header is
 # language-specific (``cs`` for Czech, ``en`` for English).
-_DATA_FIELDS = ("cs", "uk", "ru", "pos", "note")
+_DATA_FIELDS = ("cs", "uk", "ru", "pos", "note", "status")
 
 
 def _headers(lang: str) -> tuple[str, ...]:
@@ -39,7 +48,8 @@ def import_csv(db_path: str, csv_path: str, skip_existing: bool = True,
 
     Rows with an empty headword are skipped. By default, rows whose headword
     already exists (case-insensitive) are silently skipped; pass
-    ``skip_existing=False`` to raise on duplicates.
+    ``skip_existing=False`` to raise on duplicates. A missing ``status``
+    column (older export) imports as ``unknown``.
     """
     from .db import init_db, add_word
     init_db(db_path)
@@ -60,6 +70,7 @@ def import_csv(db_path: str, csv_path: str, skip_existing: bool = True,
                     ru=(row.get("ru") or "").strip(),
                     pos=(row.get("pos") or "").strip(),
                     note=(row.get("note") or "").strip(),
+                    status=normalize_status(row.get("status")),
                     lang=lang,
                 )
                 count += 1

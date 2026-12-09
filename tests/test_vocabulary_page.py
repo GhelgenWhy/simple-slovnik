@@ -132,5 +132,5 @@ def test_en_export_writes_en_header(qtbot, seeded_db, tmp_path, monkeypatch):
     win = _show(qtbot, MainWindow(seeded_db))
     win.page_en._on_export()
     content = tmp_path.joinpath("en.csv").read_text(encoding="utf-8")
-    assert content.splitlines()[0] == "en,uk,ru,pos,note"
+    assert content.splitlines()[0] == "en,uk,ru,pos,note,status"
     assert "apple" in content and "kočka" not in content

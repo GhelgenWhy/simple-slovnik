@@ -37,6 +37,12 @@ Timestamps in row payloads are UTC ``YYYY-MM-DD HH:MM:SS`` strings produced
 by the shared ``slovnik.db`` module and compared as plain strings.
 ``server_time``/``received_at`` use the same clock with milliseconds, made
 strictly monotonic per store.
+
+``status`` (``unknown`` / ``learning`` / ``known``) is an optional row field.
+A client that predates it sends no key; its writes then keep the status
+already stored for that word (or ``unknown`` for a new one), so upgrading
+one device never resets what another device marked. The protocol version
+stays 2 — the change is backward compatible in both directions.
 """
 from __future__ import annotations
 
@@ -55,7 +61,7 @@ DB_PATH = os.environ.get("SLOVNIK_DB", "server.db")
 TOKEN = os.environ.get("SLOVNIK_TOKEN", "")
 
 PROTOCOL_VERSION = 2
-SERVER_VERSION = "0.2.0"
+SERVER_VERSION = "0.3.0"
 CONFLICT_RETENTION_DAYS = 30
 LEGACY_PULL_LIMIT = 10_000
 PULL_PAGE_DEFAULT = 1000
@@ -74,6 +80,7 @@ CREATE TABLE IF NOT EXISTS {table} (
     ru TEXT DEFAULT '',
     pos TEXT DEFAULT '',
     note TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'unknown',
     created_at TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT '',
     deleted INTEGER NOT NULL DEFAULT 0,
@@ -107,8 +114,21 @@ CREATE TABLE IF NOT EXISTS conflicts (
 );
 """
 
-_ROW_FIELDS = ("uk", "ru", "pos", "note",
+_ROW_FIELDS = ("uk", "ru", "pos", "note", "status",
                "created_at", "updated_at", "deleted", "device_id")
+
+# Knowledge status codes, mirrored from ``slovnik.models`` (this file is
+# deployed standalone on the server, so it cannot import the package).
+STATUSES = ("unknown", "learning", "known")
+
+
+def _normalize_status(value) -> str:
+    """Any client value → a valid status code; garbage becomes ``unknown``."""
+    if isinstance(value, str):
+        code = value.strip().lower()
+        if code in STATUSES:
+            return code
+    return "unknown"
 
 
 class SyncRow(BaseModel):
@@ -117,6 +137,10 @@ class SyncRow(BaseModel):
     The headword arrives in ``cs`` for Czech and in ``en`` for English
     (the rows come straight from the shared ``db.py`` physical columns);
     ``id``/``revision`` are local, informational and ignored.
+
+    ``status`` is optional on purpose: a client built before the knowledge
+    status existed sends no such key at all (``None`` here), and such a
+    write must not erase the status already stored on the server.
     """
     cs: str = ""
     en: str = ""
@@ -124,6 +148,7 @@ class SyncRow(BaseModel):
     ru: str = ""
     pos: str = ""
     note: str = ""
+    status: str | None = None
     created_at: str = ""
     updated_at: str = ""
     deleted: int = 0
@@ -223,6 +248,12 @@ def _migrate_store(conn: sqlite3.Connection) -> None:
         if "received_at" not in cols:
             conn.execute(
                 f"ALTER TABLE {spec['table']} ADD COLUMN received_at TEXT NOT NULL DEFAULT ''")
+        # Rows written before the knowledge status existed read as
+        # "not learned yet" — the same default a fresh client uses.
+        if "status" not in cols:
+            conn.execute(
+                f"ALTER TABLE {spec['table']} ADD COLUMN "
+                "status TEXT NOT NULL DEFAULT 'unknown'")
     conflict_cols = _table_columns(conn, "conflicts")
     if "lang" not in conflict_cols:
         conn.execute("ALTER TABLE conflicts ADD COLUMN lang TEXT NOT NULL DEFAULT 'cs'")
@@ -348,11 +379,20 @@ def create_app(db_path: str = DB_PATH, token: str = TOKEN) -> FastAPI:
                 "device_id": row.device_id or device_id,
             }
             in_key = (incoming["updated_at"], incoming["device_id"])
+            # ``status`` is optional on the wire. ``None``/empty means the
+            # sender predates the field, so keep whatever the server already
+            # has (or ``unknown`` for a brand-new word) instead of wiping a
+            # status the user set on another device.
+            status_in = _normalize_status(row.status) if row.status else None
             local = conn.execute(
                 f"SELECT * FROM {table} WHERE slov_fold({headword}) = slov_fold(?) "
                 "LIMIT 1",
                 (cs,),
             ).fetchone()
+            if local is None:
+                incoming["status"] = status_in or "unknown"
+            else:
+                incoming["status"] = status_in or (local["status"] or "unknown")
             if local is None:
                 seq = _next_seq(conn, lang)
                 cols = ", ".join(incoming) + ", received_at, seq"

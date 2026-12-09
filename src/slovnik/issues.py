@@ -25,4 +25,5 @@ KIND_LABELS = {
     "reflexive": "se/si",
     "preposition": "прийменник",
     "alphabet": "алфавіт",
+    "status": "статус",
 }

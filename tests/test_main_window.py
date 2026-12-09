@@ -36,7 +36,7 @@ def test_main_window_starts_empty_when_no_db(qtbot, tmp_path):
     win.show()
     qtbot.waitExposed(win)
     assert win.list_widget.count() == 0
-    assert "Знайдено: 0" in win.status.currentMessage()
+    assert "Nalezeno: 0" in win.status.currentMessage()
 
 
 def test_main_window_can_shrink_horizontally(qtbot, tmp_path):
@@ -239,7 +239,7 @@ def test_check_selected_opens_report_dialog(qtbot, seeded_db, tmp_path,
 
     class FakeReport:
         def __init__(self, parent, issues, getter=None, setter=None,
-                     recheck=None):
+                     recheck=None, lang=None):
             captured["issues"] = issues
 
         def exec(self):

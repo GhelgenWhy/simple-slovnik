@@ -3,27 +3,27 @@
 The sync client never silently throws a version away: losing local rows
 are archived in ``sync_conflicts`` (with a reason), and losing server rows
 are archived too. This dialog shows those versions and lets the user put a
-chosen one back into the dictionary.
+chosen one back into the dictionary. Its interface follows the language of
+the page that opened it (Czech tab → Czech, English tab → English).
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget,
     QListWidgetItem, QMessageBox, QPushButton, QPlainTextEdit, QVBoxLayout,
 )
 
-from ..db import add_word, get_word, list_conflicts, update_word
+from ..db import add_word, list_conflicts, update_word
 from ..lang import get_language
+from .i18n import status_label, tr
 
-_REASON_LABELS = {
-    "push_conflict": "Серверна версія перемогла (LWW)",
-    "push_lost_local": "Ваша версія програла Push",
-    "push_conflict_pending_local": "Серверна версія, але ваша правка новіша "
-                                   "(залишилась у черзі)",
-    "pull_overwrite": "Ваша версія перезаписана Pull",
-    "pull_kept_local": "Серверна версія пропущена (Pull = виграє пристрій)",
-}
+_REASONS = (
+    "push_conflict",
+    "push_lost_local",
+    "push_conflict_pending_local",
+    "pull_overwrite",
+    "pull_kept_local",
+)
 
 
 class ConflictDialog(QDialog):
@@ -33,8 +33,9 @@ class ConflictDialog(QDialog):
         super().__init__(parent)
         self.db_path = db_path
         self.lang = get_language(lang)
+        self.ui = self.lang.code
         self.headword = self.lang.headword
-        self.setWindowTitle("Архів конфліктів")
+        self.setWindowTitle(tr(self.ui, "conflict.title"))
         self.resize(760, 480)
 
         self.entries = list_conflicts(db_path, limit=200)
@@ -44,18 +45,14 @@ class ConflictDialog(QDialog):
         for entry in self.entries:
             row = entry["row"]
             head = row.get(self.headword, row.get("cs", "?"))
-            label = _REASON_LABELS.get(entry["reason"], entry["reason"])
+            label = self._reason(entry["reason"])
             self.list.addItem(QListWidgetItem(
                 f"[{entry['conflict_at']}] {head} — {label}"))
 
         self.detail = QPlainTextEdit()
         self.detail.setReadOnly(True)
 
-        self.note = QLabel(
-            "Відновлення створює/оновлює активне слово з вибраної версії "
-            "(нове локальне редагування, тому воно піде на сервер при "
-            "наступному Push)."
-        )
+        self.note = QLabel(tr(self.ui, "conflict.note"))
         self.note.setWordWrap(True)
         self.note.setStyleSheet("color: gray;")
 
@@ -63,7 +60,7 @@ class ConflictDialog(QDialog):
         # of the archive entry. Czech archives live in ``cs``; the English
         # page archives English rows under the same table (row-agnostic), so
         # the page's language decides how a restore is interpreted.
-        self.btn_restore = QPushButton("↩ Відновити вибране")
+        self.btn_restore = QPushButton(tr(self.ui, "conflict.restore"))
         self.btn_restore.clicked.connect(self._on_restore)
         self.btn_restore.setEnabled(False)
 
@@ -84,7 +81,13 @@ class ConflictDialog(QDialog):
         if self.entries:
             self.list.setCurrentRow(0)
         else:
-            self.detail.setPlainText("Архів порожній — конфліктів не було.")
+            self.detail.setPlainText(tr(self.ui, "conflict.empty"))
+
+    def _reason(self, reason: str) -> str:
+        """Localised reason label (raw code when it is unknown)."""
+        if reason in _REASONS:
+            return tr(self.ui, f"conflict.reason.{reason}")
+        return reason
 
     def _current(self) -> dict | None:
         index = self.list.currentRow()
@@ -98,12 +101,20 @@ class ConflictDialog(QDialog):
         if entry is None:
             return
         row = entry["row"]
-        lines = [f"Причина: {_REASON_LABELS.get(entry['reason'], entry['reason'])}",
-                 f"Час: {entry['conflict_at']}", ""]
+        lines = [f"{tr(self.ui, 'conflict.reason')} {self._reason(entry['reason'])}",
+                 f"{tr(self.ui, 'conflict.time')} {entry['conflict_at']}", ""]
         for key in (self.headword, "uk", "ru", "pos", "note",
                     "updated_at", "device_id", "deleted"):
             if key in row:
                 lines.append(f"{key}: {row.get(key)}")
+        # The status is always shown: an archived version from before the
+        # field existed must say so, because restoring it keeps the current
+        # status instead of resetting it.
+        if row.get("status"):
+            lines.append(f"status: {status_label(self.ui, row['status'])} "
+                         f"({row['status']})")
+        else:
+            lines.append(tr(self.ui, "conflict.status_missing"))
         self.detail.setPlainText("\n".join(lines))
 
     def _on_restore(self) -> None:
@@ -113,13 +124,11 @@ class ConflictDialog(QDialog):
         row = entry["row"]
         head = (row.get(self.headword) or row.get("cs") or "").strip()
         if not head:
-            QMessageBox.warning(self, "—", "У записі немає головного слова.")
+            QMessageBox.warning(self, "—", tr(self.ui, "conflict.no_headword"))
             return
         answer = QMessageBox.question(
-            self, "Відновити версію?",
-            f"Відновити «{head}» з архіву?\n\n"
-            "Поточна активна версія буде замінена цією (як нове локальне "
-            "редагування).",
+            self, tr(self.ui, "conflict.restore_title"),
+            tr(self.ui, "conflict.restore_body", head=head),
         )
         if answer != QMessageBox.Yes:
             return
@@ -134,6 +143,11 @@ class ConflictDialog(QDialog):
             pos=row.get("pos") or "",
             note=row.get("note") or "",
         )
+        # Restore the status too — but only when the archived version has
+        # one: an entry saved before the field existed must not reset a
+        # status the word has now.
+        if row.get("status"):
+            fields["status"] = row["status"]
         try:
             if match is not None:
                 update_word(self.db_path, match.id, lang=self.lang.code,
@@ -141,10 +155,13 @@ class ConflictDialog(QDialog):
             else:
                 add_word(self.db_path, head, lang=self.lang.code, **fields)
         except Exception as exc:                      # noqa: BLE001 — UI
-            QMessageBox.critical(self, "Помилка", f"Не вдалося відновити: {exc}")
+            QMessageBox.critical(
+                self, tr(self.ui, "conflict.error_title"),
+                tr(self.ui, "conflict.restore_failed", error=exc))
             return
-        QMessageBox.information(self, "Готово",
-                                f"«{head}» відновлено. Не забудьте Push.")
+        QMessageBox.information(
+            self, tr(self.ui, "conflict.done_title"),
+            tr(self.ui, "conflict.restored", head=head))
         self.accept()
 
 

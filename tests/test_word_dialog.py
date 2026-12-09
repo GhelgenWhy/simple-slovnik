@@ -58,8 +58,8 @@ def test_word_dialog_window_title_differs_for_add_vs_edit(qtbot, empty_db):
     d1 = WordDialog(None, empty_db, word_id=None)
     d2 = WordDialog(None, empty_db, word_id=wid)
     assert d1.windowTitle() != d2.windowTitle()
-    assert "Додати" in d1.windowTitle()
-    assert "Редагувати" in d2.windowTitle()
+    assert "Přidat" in d1.windowTitle()
+    assert "Upravit" in d2.windowTitle()
 
 
 # ---------- Slice 2: save (add + update + validation) ----------
@@ -160,7 +160,7 @@ def test_word_dialog_check_incorrect_opens_report(qtbot, empty_db, monkeypatch):
 
     class FakeReport:
         def __init__(self, parent, issues, getter=None, setter=None,
-                     recheck=None):
+                     recheck=None, lang=None):
             captured["issues"] = issues
             captured["setter"] = setter
 
@@ -188,7 +188,7 @@ def test_word_dialog_check_reflexive_error_found(qtbot, empty_db, monkeypatch):
 
     class FakeReport:
         def __init__(self, parent, issues, getter=None, setter=None,
-                     recheck=None):
+                     recheck=None, lang=None):
             captured["issues"] = issues
 
         def exec(self):

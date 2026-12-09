@@ -32,12 +32,19 @@ def _show(qtbot, win):
     return win
 
 
+def _headword(text: str) -> str:
+    """Headword out of a list row: "🔴 🇨🇿 kočka [noun] …" → "kočka"."""
+    head = text.split(" ", 1)[1]            # drop the status marker
+    head = head.split(" ", 1)[1]            # drop the language flag
+    return head.split(" ")[0].strip()
+
+
 # ----- tabs -----
 
 def test_main_window_has_two_language_tabs(qtbot, seeded_db):
     win = _show(qtbot, MainWindow(seeded_db))
     assert win.tabs.count() == 2
-    assert win.tabs.tabText(0) == "🇨🇿 Чеський"
+    assert win.tabs.tabText(0) == "🇨🇿 Čeština"
     assert win.tabs.tabText(1) == "🇬🇧 English"
 
 
@@ -45,7 +52,7 @@ def test_cs_tab_lists_only_czech_words(qtbot, seeded_db):
     win = _show(qtbot, MainWindow(seeded_db))
     texts = [win.page_cs.list_widget.item(i).text()
              for i in range(win.page_cs.list_widget.count())]
-    assert sorted(x.split(" ")[1].strip() for x in texts) == ["kočka", "pes"]
+    assert sorted(_headword(x) for x in texts) == ["kočka", "pes"]
     assert all("🇨🇿" in t for t in texts)
 
 
@@ -53,7 +60,7 @@ def test_en_tab_lists_only_english_words(qtbot, seeded_db):
     win = _show(qtbot, MainWindow(seeded_db))
     texts = [win.page_en.list_widget.item(i).text()
              for i in range(win.page_en.list_widget.count())]
-    assert sorted(x.split(" ")[1].strip() for x in texts) == ["apple", "dog"]
+    assert sorted(_headword(x) for x in texts) == ["apple", "dog"]
     assert all("🇬🇧" in t for t in texts)
 
 
@@ -104,7 +111,7 @@ def test_en_check_flags_cyrillic_via_report(qtbot, seeded_db, monkeypatch):
 
     class FakeReport:
         def __init__(self, parent, issues, getter=None, setter=None,
-                     recheck=None):
+                     recheck=None, lang=None):
             captured["issues"] = issues
 
         def exec(self):

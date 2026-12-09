@@ -1,10 +1,16 @@
-"""Settings dialog for the sync server connection (URL + token)."""
+"""Settings dialog for the sync server connection (URL + token).
+
+The dialog is written in the language of the page that opened it (Czech
+tab → Czech, English tab → English).
+"""
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QVBoxLayout,
 )
+
+from .i18n import tr
 
 
 class SyncSettingsDialog(QDialog):
@@ -17,38 +23,29 @@ class SyncSettingsDialog(QDialog):
 
     def __init__(self, parent, settings, lang: str = "cs") -> None:
         super().__init__(parent)
-        self.setWindowTitle("Синхронізація — сервер")
+        self.setWindowTitle(tr(lang, "sync.title"))
         self._settings = settings
         self._lang = lang
 
         self.ed_url = QLineEdit()
         self.ed_url.setPlaceholderText(
-            "https://ghelgenserver-1.taile8591e.ts.net:8443")
+            "https://ghelgenserver-1.taile8591e.ts.net:8445")
         self.ed_token = QLineEdit()
         self.ed_token.setEchoMode(QLineEdit.Password)
-        self.ed_token.setPlaceholderText("Bearer token з /opt/slovnik-sync/.env")
+        self.ed_token.setPlaceholderText(tr(lang, "sync.token_hint"))
 
         form = QFormLayout()
-        form.addRow("URL сервера:", self.ed_url)
-        form.addRow("Токен:", self.ed_token)
+        form.addRow(tr(lang, "sync.url"), self.ed_url)
+        form.addRow(tr(lang, "sync.token"), self.ed_token)
 
-        self.lbl_status = QLabel(
-            "Перевірка покаже, чи відповідає сервер, чи прийнято токен "
-            "і які мови він синхронізує."
-        )
+        self.lbl_status = QLabel(tr(lang, "sync.intro"))
         self.lbl_status.setWordWrap(True)
         self.lbl_status.setStyleSheet("color: gray;")
 
-        self.btn_test = QPushButton("📡 Перевірити з'єднання")
+        self.btn_test = QPushButton(tr(lang, "sync.test"))
         self.btn_test.clicked.connect(self._on_test)
 
-        note = QLabel(
-            "⬇ Pull — не надіслані локальні правки цього пристрою мають "
-            "пріоритет (і лишаються в черзі).\n"
-            "⬆ Push — конфлікт вирішує LWW: виграє новіша версія, "
-            "програна зберігається в архіві «📚 Конфлікти».\n"
-            "⬆⬆ Надіслати все — для нового/відновленого сервера."
-        )
+        note = QLabel(tr(lang, "sync.note"))
         note.setWordWrap(True)
         note.setStyleSheet("color: gray;")
 
@@ -79,10 +76,10 @@ class SyncSettingsDialog(QDialog):
         url = self.ed_url.text().strip().rstrip("/")
         token = self.ed_token.text().strip()
         if not url or not token:
-            self.lbl_status.setText("⚠ Спочатку заповніть URL і токен.")
+            self.lbl_status.setText(tr(self._lang, "sync.fill_first"))
             return
         self.btn_test.setEnabled(False)
-        self.lbl_status.setText("⏳ Перевіряю…")
+        self.lbl_status.setText(tr(self._lang, "sync.testing"))
         try:
             from ..sync import SyncClient, SyncError
             # No local DB needed for a probe: the explicit device_id keeps
@@ -91,7 +88,7 @@ class SyncSettingsDialog(QDialog):
                                 lang=self._lang)
             info = client.info(refresh=True)
         except SyncError as exc:
-            self.lbl_status.setText(self._explain(str(exc)))
+            self.lbl_status.setText(self._explain(str(exc), self._lang))
             return
         except Exception as exc:                      # noqa: BLE001 — UI
             self.lbl_status.setText(f"❌ {exc}")
@@ -99,36 +96,30 @@ class SyncSettingsDialog(QDialog):
         finally:
             self.btn_test.setEnabled(True)
         if info.get("legacy"):
-            self.lbl_status.setText(
-                "✅ Сервер відповідає, але це стара версія (без /sync/info): "
-                "англійська синхронізація недоступна.")
+            self.lbl_status.setText(tr(self._lang, "sync.legacy"))
             return
         languages = info.get("languages") or {}
         if self._lang not in languages:
             self.lbl_status.setText(
-                f"⚠ Сервер не підтримує мову «{self._lang}» — оновіть сервер.")
+                tr(self._lang, "sync.unsupported_lang", lang=self._lang))
             return
         count = (languages.get(self._lang) or {}).get("words", 0)
         self.lbl_status.setText(
-            f"✅ З'єднання OK — протокол {info.get('protocol')}, "
-            f"на сервері {count} слів ({self._lang}).")
+            tr(self._lang, "sync.ok", protocol=info.get("protocol"),
+               count=count, lang=self._lang))
 
     @staticmethod
-    def _explain(message: str) -> str:
-        """Turn a transport error into an actionable hint."""
+    def _explain(message: str, lang: str = "cs") -> str:
+        """Turn a transport error into an actionable hint (in ``lang``)."""
         low = message.lower()
         if "token" in low or "401" in low:
-            return ("❌ Сервер відповів 401 — невірний токен. Скопіюйте "
-                    "SLOVNIK_TOKEN з /opt/slovnik-sync/.env без «Bearer».")
+            return tr(lang, "sync.err.401")
         if "не вдалося приєднатися" in low or "nepodarilo sa" in low:
-            return ("❌ Не вдалося з'єднатися. Перевірте: Tailscale запущено "
-                    "на цьому ПК, URL і порт правильні (…ts.net:8443), "
-                    "сервер працює.")
+            return tr(lang, "sync.err.unreachable")
         if "503" in low:
-            return "❌ 503 — на сервері не задано SLOVNIK_TOKEN (fail closed)."
+            return tr(lang, "sync.err.503")
         if "не є json" in low or "nie json" in low or "неплат" in low:
-            return ("❌ Відповідь не схожа на sync-сервер. Можливо, URL "
-                    "вказує на інший сервіс (проксі, captive portal).")
+            return tr(lang, "sync.err.not_json")
         return f"❌ {message}"
 
     def accept(self) -> None:

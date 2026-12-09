@@ -51,7 +51,9 @@ class ReflexiveVerb:
     bare (transitive use: ``učit`` teach vs ``učit se`` learn).
     strict: if True, ANY particle outside ``particles`` is flagged even
     when "" is allowed (used when the wrong particle can only be an error).
-    note: short Ukrainian explanation of the se/si meaning difference.
+    note: short translation gloss of the verb's meaning, shown in the Czech
+    message. It stays Ukrainian/Russian on purpose — it is the *meaning*
+    (like the uk/ru columns), not interface text.
     """
     particles: tuple[str, ...]
     note: str = ""
@@ -411,8 +413,8 @@ def check_reflexive(text: str) -> Issue | None:
             expected = _expected_particle(info)
             return Issue(
                 kind="reflexive", severity="error", token=toks[i],
-                message=(f"«{toks[i]}» зазвичай вимагає частку «{expected}»."
-                         f" Правильно: «{_insert_particle(toks, i, expected)}»."
+                message=(f"«{toks[i]}» obvykle vyžaduje částici «{expected}»."
+                         f" Správně: «{_insert_particle(toks, i, expected)}»."
                          f"{_note(info)}"),
                 suggestion=_insert_particle(toks, i, expected),
             )
@@ -447,8 +449,8 @@ def check_reflexive(text: str) -> Issue | None:
         return Issue(
             kind="reflexive", severity="error",
             token=f"{toks[verb_idx]} {toks[p_idx]}",
-            message=(f"«{toks[verb_idx]} {used}» — помилка: дієслово вживається "
-                     f"без частки. Правильно: «{_join(fixed)}».{_note(info)}"),
+            message=(f"«{toks[verb_idx]} {used}» — chyba: sloveso se užívá "
+                     f"bez částice. Správně: «{_join(fixed)}».{_note(info)}"),
             suggestion=_join(fixed),
         )
     fixed = list(toks)
@@ -456,8 +458,8 @@ def check_reflexive(text: str) -> Issue | None:
     return Issue(
         kind="reflexive", severity="error",
         token=f"{toks[verb_idx]} {toks[p_idx]}",
-        message=(f"«{toks[verb_idx]} {used}» — найімовірніше помилка."
-                 f" Правильно: «{toks[verb_idx]} {expected}».{_note(info)}"),
+        message=(f"«{toks[verb_idx]} {used}» — pravděpodobná chyba."
+                 f" Správně: «{toks[verb_idx]} {expected}».{_note(info)}"),
         suggestion=_join(fixed),
     )
 
@@ -502,8 +504,8 @@ def check_prepositions(text: str) -> list[Issue]:
                 fixed[i] = long
                 issues.append(Issue(
                     kind="preposition", severity="error", token=toks[i],
-                    message=(f"Прийменник: правильно «{long} {nxt_raw}» — "
-                             f"коротка форма «{toks[i]}» тут неможлива."),
+                    message=(f"Předložka: správně «{long} {nxt_raw}» — "
+                             f"krátký tvar «{toks[i]}» zde není možný."),
                     suggestion=_join(fixed),
                 ))
         elif c in _LONG_KEEP:
@@ -522,8 +524,8 @@ def check_prepositions(text: str) -> list[Issue]:
                 fixed[i] = short
                 issues.append(Issue(
                     kind="preposition", severity="error", token=toks[i],
-                    message=(f"Прийменник: правильно «{short} {nxt_raw}» — "
-                             f"довга форма «{toks[i]}» тут не вживається."),
+                    message=(f"Předložka: správně «{short} {nxt_raw}» — "
+                             f"dlouhý tvar «{toks[i]}» se zde neužívá."),
                     suggestion=_join(fixed),
                 ))
     return issues
@@ -579,7 +581,8 @@ def analyze_cs(text: str, checker: SpellChecker | None = None) -> list[Issue]:
     if _CYRILLIC_RE.search(text):
         issues.append(Issue(
             kind="alphabet", severity="error",
-            message="У полі «cs» кирилиця — схоже, переклад записано не в тому полі.",
+            message="V poli «cs» je cyrilice — překlad je zřejmě "
+                    "v nesprávném poli.",
         ))
 
     if checker is not None:
@@ -596,8 +599,8 @@ def analyze_cs(text: str, checker: SpellChecker | None = None) -> list[Issue]:
             sugg = [s for s in checker.suggest(core, 5) if s != core][:3]
             issues.append(Issue(
                 kind="spelling", severity="warn", token=tok,
-                message=(f"Можлива помилка у слові «{tok}»."
-                         + (f" Схоже на: {', '.join(sugg)}." if sugg else "")),
+                message=(f"Možná chyba ve slově «{tok}»."
+                         + (f" Podobné: {', '.join(sugg)}." if sugg else "")),
             ))
             flagged += 1
             if flagged >= _MAX_SPELLING_ISSUES:

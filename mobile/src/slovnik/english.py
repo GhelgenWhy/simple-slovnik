@@ -44,7 +44,8 @@ def analyze_en(text: str, checker: Optional[SpellChecker] = None) -> list[Issue]
     if _CYRILLIC_RE.search(text):
         issues.append(Issue(
             kind="alphabet", severity="error",
-            message="У полі «en» кирилиця — схоже, переклад записано не в тому полі.",
+            message="Cyrillic in the «en» field — the translation is "
+                    "probably in the wrong field.",
         ))
 
     if checker is not None:
@@ -60,8 +61,8 @@ def analyze_en(text: str, checker: Optional[SpellChecker] = None) -> list[Issue]
             sugg = [s for s in checker.suggest(core, 5) if s != core][:3]
             issues.append(Issue(
                 kind="spelling", severity="warn", token=tok,
-                message=(f"Можлива помилка у слові «{tok}»."
-                         + (f" Схоже на: {', '.join(sugg)}." if sugg else "")),
+                message=(f"Possible misspelling in “{tok}”."
+                         + (f" Similar: {', '.join(sugg)}." if sugg else "")),
             ))
             flagged += 1
             if flagged >= _MAX_SPELLING_ISSUES:

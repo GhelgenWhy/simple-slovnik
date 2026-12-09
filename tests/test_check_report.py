@@ -26,7 +26,7 @@ def test_dialog_empty_state(qtbot):
     dlg = CheckReportDialog(None, [])
     qtbot.addWidget(dlg)
     assert dlg.list_widget.count() == 0
-    assert "Проблем не знайдено" in dlg.hint.text()
+    assert "Žádné problémy" in dlg.hint.text()
 
 
 def test_dialog_apply_updates_target_and_rechecks(qtbot):
@@ -44,7 +44,7 @@ def test_dialog_apply_updates_target_and_rechecks(qtbot):
     assert holder["text"] == "ptát se"
     # recheck came back clean → empty list, happy hint
     assert dlg.list_widget.count() == 0
-    assert "Проблем не знайдено" in dlg.hint.text()
+    assert "Žádné problémy" in dlg.hint.text()
 
 
 def test_dialog_read_only_mode_hides_apply(qtbot):

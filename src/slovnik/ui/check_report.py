@@ -1,13 +1,17 @@
-"""Dialog that shows Czech-check findings (spelling, se/si, prepositions).
+"""Dialog that shows the analyzer findings (spelling, se/si, prepositions).
+
+The dialog is written in the language of the page that opened it (Czech
+tab → Czech, English tab → English) — see :mod:`slovnik.ui.i18n`.
 
 Usage (editable context — WordDialog):
     CheckReportDialog(parent, issues,
                       getter=lambda: self.cs.text().strip(),
                       setter=self.cs.setText,
-                      recheck=self._analyze).exec()
+                      recheck=self._analyze,
+                      lang=self.language).exec()
 
-Read-only context (MainWindow check button): omit ``setter``/``recheck``
-and the Apply button is hidden.
+Read-only context (page check button): omit ``setter``/``recheck`` and the
+Apply button is hidden.
 """
 from __future__ import annotations
 
@@ -25,7 +29,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..czech import KIND_LABELS, Issue
+from ..czech import Issue
+from .i18n import kind_label, tr
 
 _SEVERITY_ICON = {"error": "🔴", "warn": "🟡", "info": "🔵"}
 
@@ -38,9 +43,11 @@ class CheckReportDialog(QDialog):
         getter: Optional[Callable[[], str]] = None,
         setter: Optional[Callable[[str], None]] = None,
         recheck: Optional[Callable[[str], list[Issue]]] = None,
+        lang: str = "cs",
     ):
         super().__init__(parent)
-        self.setWindowTitle("Перевірка чеського запису")
+        self.ui = lang
+        self.setWindowTitle(tr(self.ui, "check.title"))
         self.resize(480, 340)
         self._getter = getter
         self._setter = setter
@@ -54,9 +61,9 @@ class CheckReportDialog(QDialog):
         self.hint.setWordWrap(True)
         self.hint.setStyleSheet("color: #888;")
 
-        self.apply_btn = QPushButton("✔ Застосувати виправлення")
+        self.apply_btn = QPushButton(tr(self.ui, "check.apply"))
         self.apply_btn.clicked.connect(self._on_apply)
-        close_btn = QPushButton("Закрити")
+        close_btn = QPushButton(tr(self.ui, "check.close"))
         close_btn.clicked.connect(self.reject)
 
         buttons = QHBoxLayout()
@@ -80,16 +87,16 @@ class CheckReportDialog(QDialog):
     def _refresh(self) -> None:
         self.list_widget.clear()
         target = self._getter() if self._getter else ""
-        self.header.setText(f"Перевірено: «{target}»" if target
-                            else "Результат перевірки:")
+        self.header.setText(tr(self.ui, "check.checked", target=target)
+                            if target else tr(self.ui, "check.result"))
         if not self.issues:
-            self.hint.setText("✅ Проблем не знайдено — запис виглядає добре.")
+            self.hint.setText(tr(self.ui, "check.clean"))
             self.hint.setStyleSheet("color: #2a2;")
             return
         self.hint.setStyleSheet("color: #888;")
         for issue in self.issues:
             icon = _SEVERITY_ICON.get(issue.severity, "•")
-            label = KIND_LABELS.get(issue.kind, issue.kind)
+            label = kind_label(self.ui, issue.kind)
             item = QListWidgetItem(f"{icon} [{label}] {issue.message}")
             item.setData(Qt.UserRole, issue)
             self.list_widget.addItem(item)
@@ -107,7 +114,8 @@ class CheckReportDialog(QDialog):
             self.apply_btn.setEnabled(False)
             return
         if issue.suggestion:
-            self.hint.setText(f"Виправлення: «{issue.suggestion}»")
+            self.hint.setText(tr(self.ui, "check.fix",
+                                 suggestion=issue.suggestion))
             self.apply_btn.setEnabled(self._setter is not None)
         else:
             self.hint.setText("")

@@ -20,7 +20,7 @@ def test_analyze_en_spelling_typo_with_checker():
     assert "spelling" in kinds
     # The analyzer surfaces at least one suggestion for the typo.
     spelling = [i for i in issues if i.kind == "spelling"]
-    assert any("Схоже на:" in i.message for i in spelling)
+    assert any("Similar:" in i.message for i in spelling)
     # And the real word is among the checker's own suggestions.
     assert "apple" in checker.suggest("aple", 10)
 

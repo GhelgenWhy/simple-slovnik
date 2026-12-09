@@ -162,7 +162,7 @@ def test_english_page_restores_into_en_table(qtbot, db_path, monkeypatch):
     ("Server odmietol prístup — skontrolujte token.", "401"),
     ("Nepodarilo sa pripojiť k serveru (timed out).", "Tailscale"),
     ("Server vrátil chybu HTTP 503. ", "503"),
-    ("Server poslal neplatnú odpoveď (nie JSON).", "sync-сервер"),
+    ("Server poslal neplatnú odpoveď (nie JSON).", "sync-server"),
 ])
 def test_sync_dialog_explains_common_failures(message, fragment):
     assert fragment in SyncSettingsDialog._explain(message)
@@ -172,7 +172,7 @@ def test_sync_dialog_requires_fields(qtbot, tmp_path):
     dlg = SyncSettingsDialog(None, _settings(tmp_path, url="", token=""))
     qtbot.addWidget(dlg)
     dlg._on_test()
-    assert "заповніть" in dlg.lbl_status.text()
+    assert "vyplňte" in dlg.lbl_status.text()
 
 
 def test_main_window_has_conflict_button(qtbot, tmp_path, db_path):

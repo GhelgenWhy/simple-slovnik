@@ -9,12 +9,21 @@ zařízení vyhrávají a přeskočená verze se archivuje, push = LWW
 s archivem poražených verzí). Slovníky jsou dva nezávislé
 (🇨🇿/🇬🇧 přepínač v horní liště), každý s vlastní tabulkou a kurzorem.
 
+**Stav znalosti slova** (🔴 Nevím / 🟡 Tak nějak / 🟢 Umím): pod hledáním
+je řada čipů s počty (Vše / 🔴 / 🟡 / 🟢) — filtruje se spolu s hledáním
+i stránkováním („Načíst další“). Barevná značka na kartě slova je
+klikací a **cykluje** stav (unknown → learning → known → unknown) bez
+otevření editoru; editor má vlastní volbu. Ukládají se jen stabilní kódy
+(`unknown`/`learning`/`known`), české popisky existují jen v `main.py`;
+stav se synchronizuje jako běžná změna (LWW) a starý server/klient ho
+nikdy nepřepíše na `unknown`.
+
 ## Struktura
 
 ```
 mobile/
-├── pyproject.toml          # Flet metadata (org cz.slovnik, version 0.2.2,
-│                           #   build_number 4 → versionCode)
+├── pyproject.toml          # Flet metadata (org cz.slovnik, version 0.3.1,
+│                           #   build_number 6 → versionCode)
 ├── src/
 │   ├── main.py             # celá aplikace (list / editor / sync)
 │   ├── assets/dicts/cs_CZ/ # hunspell slovník cs (~3.6 MB)
@@ -61,7 +70,18 @@ cd mobile
 flet build apk -v --yes        # první build stáhne Flutter + JDK + Android SDK
 ```
 
-Aktuální verze 0.2.2 a versionCode 4 jsou ověřené na Redmi Note 14 Pro 5G.
+Aktuální verze 0.3.1 (versionCode 6) přidává stav znalosti slova a české
+hlášky kontroly (jádro je nyní česky); 0.2.2 (versionCode 4) je ověřená na
+Redmi Note 14 Pro 5G (obě jazykové tabulky, sync cs i en, spellcheck).
+Build na Windows musí běžet s UTF-8 konzolí, jinak `flet build` padá na
+`UnicodeEncodeError` při výpisu ✅:
+
+```bash
+PYTHONUTF8=1 PYTHONIOENCODING=utf-8 flet build apk -v --yes
+```
+
+Po buildu se přepíše `mobile/build/apk/`; `python tools/apk_manifest.py`
+a `python tools/check_apk_core.py` musí projít bez chyb.
 Závislost `flet-secure-storage==0.86.5` používá Android Keystore. Před
 dalším vydáním zvyš `build_number` / `build_version` v `pyproject.toml`;
 Android nepovolí instalaci stejného versionCode. Po každé změně jádra nejdřív
@@ -82,6 +102,18 @@ yes | "$USERPROFILE/Android/sdk/cmdline-tools/12.0/bin/sdkmanager.bat" --license
 yes | "$USERPROFILE/Android/sdk/cmdline-tools/12.0/bin/sdkmanager.bat" \
     "platform-tools" "platforms;android-35" "build-tools;34.0.0" "cmdline-tools;latest"
 ```
+
+Dvě chyby Gradle, které se na čistém SDK objevily při buildu 0.3.x
+(obě se řeší instalací komponenty, ne úpravou projektu):
+
+| Hlášení | Co doinstalovat |
+|---|---|
+| `NDK not configured … Preferred NDK version is '27.0.12077973'` | `sdkmanager "ndk;27.0.12077973"` (verze, kterou žádá Flutter 3.44) |
+| `Failed to find target with hash string 'android-34'` (plugin `pasteboard`) | `sdkmanager "platforms;android-34"` |
+
+Po instalaci komponenty je dobré zastavit běžící Gradle daemon
+(`gradlew --stop` v `mobile/build/flutter/android`), jinak může držet
+zastaralý index SDK a chyba se opakuje.
 
 Hotový APK: `mobile/build/apk/slovnik-mobile.apk` (debug podpis — pro
 vlastní používání stačí; instalace = „instalovat z neznámých zdrojů“).
@@ -109,7 +141,7 @@ podpis (vědomé rozhodnutí, viz `docs/RELEASE_STATE.md`).
 ## Na telefonu
 
 1. Nainstaluj/aktualizuj APK, otevři appku.
-2. Záložka **Sync** → URL `https://ghelgenserver-1.taile8591e.ts.net:8443`
+2. Záložka **Sync** → URL `https://ghelgenserver-1.taile8591e.ts.net:8445`
    + token (viz `/opt/slovnik-sync/.env` na serveru) → *Uložit nastavení*
    → *Ověřit připojení*. (Telefon musí být připojený k tailnetu.)
 3. První nahrání na nový/obnovený server: **⬆⬆ Nahrát vše…**
@@ -136,4 +168,4 @@ velký slovník, oba jazyky, výpadky sítě) je v
 - Emulátor neresolvuje `*.ts.net` (nemá Tailscale) — pro sync test na
   emulátoru použij `adb reverse tcp:8443 tcp:8443` + SSH tunel na VPS a
   URL `http://127.0.0.1:8443`. Na reálném telefonu s Tailscale appkou
-  funguje běžná `https://…ts.net:8443` adresa.
+  funguje běžná `https://…ts.net:8445` adresa.

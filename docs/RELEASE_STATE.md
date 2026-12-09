@@ -187,3 +187,70 @@ test APK was blocked by Android (`INSTALL_FAILED_USER_RESTRICTED`); the
 temporary tailnet-only endpoint was removed and the installed production app
 and dictionary remain unchanged. Enabling USB installation for a separate
 QA package is the remaining device-level acceptance step.
+
+## Knowledge status release (2026-12-08)
+
+The knowledge status (🔴 unknown / 🟡 learning / 🟢 known) added a `status`
+column to both client tables and to the server store. Existing data is
+untouched: the idempotent migration gives every pre-existing word
+`'unknown'`.
+
+| Item | Value |
+|---|---|
+| APK | 0.3.1, versionCode **6**, package `cz.slovnik.slovnik_mobile` |
+| APK SHA-256 | `3c97562f40b038fea4e5814a48d0d43e79465dada0708f1d8acc8363676f718c` |
+| APK size | 141,768,031 bytes (`mobile/build/apk/slovnik-mobile.apk`, git-ignored) |
+| Packaged core | `python tools/check_apk_core.py` → ok; `cs_CZ` + `en_US` present |
+| Server | `SERVER_VERSION 0.3.0`, protocol 2, deployed to `ghelgenserver` |
+| Server data after deploy | `words` 325 + `words_en` 14 rows, all `status='unknown'` |
+
+0.3.0 (versionCode 5) was the first build with the status column; 0.3.1
+(versionCode 6) rebuilds it on top of the same release after the analyzer
+messages became Czech/English, so the bundled core matches `mobile/src`
+(`check_apk_core.py` would otherwise fail). Both use the same debug
+certificate, so either installs over 0.2.2 with the data kept.
+
+The desktop interface is now translated per tab (Czech tab → Czech,
+English tab → English, strings in `src/slovnik/ui/i18n.py`); the APK is a
+Czech-only interface and did not need a language switch for that.
+
+### Installed on the device (2026-12-08)
+
+`adb install -r` first failed with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`:
+the phone's 0.2.2 was signed with the debug key from
+`%USERPROFILE%\.android\debug.keystore`, and that folder had been deleted
+on the laptop, so the new build carried a fresh key. The migration was:
+
+1. verify the phone had nothing unpushed — Sync screen showed
+   `Čeká na push: 0 změn` and cursors `cs=331`, `en=14` (both at the
+   server's `max_seq`), i.e. the whole dictionary was already on the
+   server;
+2. `adb uninstall cz.slovnik.slovnik_mobile` (private DB and the Keystore
+   token are gone after this);
+3. `adb install` of 0.3.1 (MIUI asked for "Install via USB", confirmed on
+   the device);
+4. URL + token entered again (token from `/opt/slovnik-sync/.env`),
+   "Uložit nastavení", then **Pull** for `cs` (cursor 331) and `en`
+   (cursor 14).
+
+Result on the device: **320 Czech + 14 English live words** restored, all
+🔴 `Nevím`; the status chips show counts, tapping a card's marker cycles
+🔴 → 🟡 → 🟢 without opening the editor (verified), the filter chip and its
+empty state work. The debug-key migration problem from the roadmap has now
+happened in practice — the app on the phone uses a *new* debug key, so any
+future APK must be signed with the key in the current
+`%USERPROFILE%\.android\debug.keystore`.
+
+Server deployment followed `server/deploy.sh` (backup of `app.py` and a
+SQLite-API copy of `server.db` into `/opt/slovnik-sync/releases`, upload,
+`py_compile`, restart, then `/health`, 401-without-token and `/sync/info`
+checks). `/sync/info` reports `protocol 2`, `version 0.3.0`, and both
+languages; the tailnet TLS mapping on port 8445 still proxies to
+`127.0.0.1:8000`, and the 443/8443/10000 mappings were not touched.
+
+Protocol stays v2 and is backward compatible in both directions: a client
+or server without the field simply omits it, and a missing/empty `status`
+never resets a value stored on the other side (server keeps the stored
+status on UPDATE, the client keeps its local one). Install the new APK over
+the old one — same debug certificate, versionCode 5, data preserved.
+

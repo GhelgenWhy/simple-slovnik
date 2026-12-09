@@ -14,7 +14,9 @@ what you save on one page never mixes with the other.
 | CRUD (cs / uk / ru / pos / note) | ✅ Done |
 | **English dictionary tab (en ↔ uk/ru, separate DB table)** | ✅ Done |
 | English spellcheck (en_US) | ✅ Done |
-| Substring search (per language) | ✅ Done |
+| **Knowledge status 🔴 / 🟡 / 🟢 (filter, quick switch, synced)** | ✅ Done |
+| **Interface in the tab's language (Czech tab → Czech, English tab → English)** | ✅ Done |
+| Substring search (per language, Unicode case-insensitive: `Б`/`б`, `Č`/`č`) | ✅ Done |
 | CSV import / export (per language) | ✅ Done |
 | Czech spellcheck + suggestions | ✅ Done (pure-Python fallback) |
 | se/si + preposition checks with fixes | ✅ Done |
@@ -23,7 +25,7 @@ what you save on one page never mixes with the other.
 | Sync server (FastAPI broker, tailnet-only, v2 API) | ✅ Done (+ deployed) |
 | Sync UI: ⬇ Pull / ⬆ Push / ⬆⬆ full upload, both languages | ✅ Done |
 | Conflict archive viewer + restore | ✅ Done |
-| Mobile APK (Flet) — Czech **and** English, built, [on-device check pending](mobile/README.md) | 🟡 APK ready |
+| Mobile APK (Flet) — Czech **and** English, sync both languages, [see mobile/README.md](mobile/README.md) | ✅ Built (0.3.0) |
 | Desktop GUI (PySide6)  | ✅ Done             |
 
 ---
@@ -146,6 +148,56 @@ It will be auto-detected and used in preference to the pure backend.
 
 ---
 
+## Knowledge status (🔴 / 🟡 / 🟢)
+
+Every word carries how well you know it. Only a stable code is stored, the
+interface text is a translation (desktop is Ukrainian, the APK is Czech):
+
+| Code | Desktop | APK | Meaning |
+|---|---|---|---|
+| `unknown` | 🔴 Не знаю | 🔴 Nevím | default for every new/existing word |
+| `learning` | 🟡 Так собі | 🟡 Tak nějak | in progress |
+| `known` | 🟢 Знаю | 🟢 Umím | confident |
+
+Desktop:
+
+- a colour marker before each word in the list;
+- a **filter row under the search field** — `Усі`, 🔴, 🟡, 🟢 with live
+  counts; it combines with the text search and with «Показати ще…»;
+- **quick switch without the dialog**: right-click → *Статус* → pick, or
+  **Ctrl+1 / Ctrl+2 / Ctrl+3** for the selected word;
+- the add/edit dialog has a *Статус* selector (new words start as `unknown`);
+- the conflict archive shows and restores the status of a losing version.
+
+Status is an ordinary field for sync: a change is a normal local edit
+(`updated_at`/`revision` bump, `dirty = 1`), and LWW decides conflicts like
+for any other field. The wire format stays protocol v2 — a client or server
+that predates the field simply sends no `status` key, and such a row never
+resets a status set elsewhere (the server keeps its stored value, the
+client keeps its local one).
+
+---
+
+## Interface language
+
+The window has one tab per dictionary and **each tab speaks its own
+language**: the 🇨🇿 tab is Czech, the 🇬🇧 tab is English. That covers the
+window title, the menu bar and toolbar, every button, tooltip and
+placeholder, the status bar, the filter chips, the status markers
+(🔴 Nevím / 🔴 Don't know …), all dialogs (add/edit, check report, conflict
+archive, sync settings) and the analyzer findings (the Czech analyzer
+reports in Czech, the English one in English).
+
+Switching tabs re-labels the shell immediately. Only the interface text is
+translated — the dictionary data (headword, `uk`/`ru` translations, notes)
+and the stored status codes never change, and the sync protocol is
+unaffected.
+
+All strings live in [`src/slovnik/ui/i18n.py`](src/slovnik/ui/i18n.py);
+`tr(lang, "key", **fmt)` falls back to Czech for an unknown key/language.
+
+---
+
 ## Synchronizace (desktop)
 
 Buttons in the bottom toolbar drive a **manual, one-shot** sync with your
@@ -175,7 +227,7 @@ predictable). Both dictionaries sync, each with its own cursor:
 The buttons run in a background thread; results appear in the status bar
 and the list refreshes automatically. One sync per database runs at a time.
 
-**Deployed server:** `https://ghelgenserver-1.taile8591e.ts.net:8443`
+**Deployed server:** `https://ghelgenserver-1.taile8591e.ts.net:8445`
 (tailnet-only TLS via `tailscale serve`, systemd unit `slovnik-sync`,
 token in `/opt/slovnik-sync/.env` on the server, nightly verified backups)
 — see [server/README.md](server/README.md) and
@@ -224,6 +276,7 @@ CREATE TABLE words (
     ru         TEXT DEFAULT '',       -- Russian translation
     pos        TEXT DEFAULT '',       -- part of speech (noun / verb / adj / …)
     note       TEXT DEFAULT '',       -- free-form note
+    status     TEXT NOT NULL DEFAULT 'unknown',  -- unknown / learning / known
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
     deleted    INTEGER NOT NULL DEFAULT 0,  -- tombstone for sync
@@ -233,16 +286,18 @@ CREATE TABLE words (
 );
 -- One LIVE row per headword; tombstones are exempt so a deleted word
 -- can be re-added later:
-CREATE UNIQUE INDEX idx_words_cs_live ON words(cs COLLATE NOCASE)
+CREATE UNIQUE INDEX idx_words_cs_key_live ON words(slov_fold(cs))
     WHERE deleted = 0;
+CREATE INDEX idx_words_status ON words(status);
 
 CREATE TABLE words_en (          -- English dictionary (independent table)
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     en         TEXT NOT NULL,    -- English headword (mirrors the cs table)
-    uk / ru / pos / note / created_at / updated_at / deleted / device_id / dirty
+    uk / ru / pos / note / status / created_at / updated_at / deleted /
+    device_id / dirty
                (same columns and semantics as above)
 );
-CREATE UNIQUE INDEX idx_words_en_live ON words_en(en COLLATE NOCASE)
+CREATE UNIQUE INDEX idx_words_en_key_live ON words_en(slov_fold(en))
     WHERE deleted = 0;
 
 CREATE TABLE sync_state (      -- per-language cursors/bootstrap, device_id,
@@ -267,21 +322,24 @@ preserved; the `words_en` table is added). Deletions are **tombstones**
 Czech (`cs` header):
 
 ```csv
-cs,uk,ru,pos,note
-kočka,кіт,кошка,noun,feline
-pes,собака,собака,noun,
+cs,uk,ru,pos,note,status
+kočka,кіт,кошка,noun,feline,known
+pes,собака,собака,noun,,learning
 ```
 
 English (`en` header):
 
 ```csv
-en,uk,ru,pos,note
-apple,яблуко,яблоко,noun,fruit
-dog,собака,собака,noun,
+en,uk,ru,pos,note,status
+apple,яблуко,яблоко,noun,fruit,unknown
+dog,собака,собака,noun,,
 ```
 
 UTF-8 encoded, no BOM. Header row required. Excel users may want to
 re-export with `utf-8-sig` if Czech/Ukrainian diacritics look broken.
+The `status` column is **optional on import** — a file produced before the
+field existed imports every row as `unknown`, and an unrecognised value
+degrades to `unknown` instead of failing the import.
 
 ---
 
@@ -293,21 +351,30 @@ re-export with `utf-8-sig` if Czech/Ukrainian diacritics look broken.
 python -m pytest tests/ -v
 ```
 
-(290 tests covering models, db CRUD, search, CSV, spellcheck,
+(476 tests covering models, db CRUD, search, CSV, spellcheck,
 Czech se/si & prepositions, the English dictionary (en table, en_US
-checker, UI tab), main window + tabs, dialogs, the DB audit, the sync
+checker, UI tab), the knowledge status (migration, filters, CSV, audit,
+desktop UI, mobile handlers, sync round-trip and old-client
+compatibility, the per-tab interface language), main window + tabs, dialogs, the DB audit, the sync
 schema/LWW merge, the sync client against a live local server, and the
 sync server API.)
 
 ### Adding a column
 
 ```bash
-# 1. Edit src/slovnik/db.py: add the column to SCHEMA and update _row_to_word
-# 2. Edit src/slovnik/models.py: add the field
-# 3. Edit src/slovnik/import_export.py: add to FIELDS
-# 4. Update WordDialog form + MainWindow._format_word
-# 5. Add tests
-# 6. Commit: `feat: add <col> column`
+# 1. src/slovnik/models.py: field on Word (+ normalizer for a coded value)
+# 2. src/slovnik/db.py: SCHEMA, _SYNC_COLUMNS (idempotent ALTER),
+#    _WORD_COLUMNS/_physical_cols, _row_to_word, add_word/update_word,
+#    filters, and apply_synced_row ("server sent no value → keep local")
+# 3. src/slovnik/import_export.py: FIELDS/_DATA_FIELDS (optional on import)
+# 4. src/slovnik/sync.py: _ROW_STR_FIELDS when the field is text
+# 5. server/app.py: _TABLE_SQL, _migrate_store(), _ROW_FIELDS, SyncRow
+#    (optional field ⇒ keep the stored value when a client omits it)
+# 6. UI: WordDialog + VocabularyPage._format_word/filters, mobile main.py,
+#    and every new label in src/slovnik/ui/i18n.py (cs + en tables)
+# 7. python tools/update_mobile_package.py   (APK bundles a copy of the core)
+# 8. Add tests, then `python -m pytest -q`
+# 9. server/deploy.sh                        (if server/app.py changed)
 ```
 
 ---
@@ -437,14 +504,17 @@ setup: [server/README.md](server/README.md).
       checks, manual pull/push + full upload, CSV/backup
 - [x] On-device verification (install/update, dictionaries, keyboard, TLS Pull)
 - [x] Secure token storage (Windows Credential Manager / Android Keystore)
-- [ ] Isolated phone Push/Pull round trip (requires enabling USB installation
-      for a one-off QA APK; see `docs/VERIFICATION_2026-10-09.md`)
+- [x] Isolated phone Push/Pull round trip for both languages (2026-10-11;
+      see `docs/VERIFICATION_2026-10-09.md`)
+- [x] Word identity is Unicode case-insensitive (`Čas` = `čas`) in the
+      unique index, sync matching and server (`docs/AUDIT_2026-11-11.md`, F2)
 - [ ] Add a JSON-based "Anki deck" export
 - [ ] Tag system (categories: grammar, slang, formal, …)
 - [ ] Czech declension helper (shows all 7 cases for a noun)
 - [ ] History view (last N edits)
 - [ ] Dark theme toggle
-- [ ] FTS5 full-text search (instead of LIKE)
+- [ ] FTS5 full-text search (current search is `instr` over casefolded
+      columns, a full scan; fine for a personal-size dictionary)
 
 ---
 

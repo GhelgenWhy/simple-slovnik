@@ -1,6 +1,7 @@
 # AGENTS.md — заметка для агента
 
-> Состояние на 2026-10-11 после этапов A–G плана
+> Состояние на 2026-12-08 (статус знания слова; до этого — аудит
+> 2026-11-11, см. docs/AUDIT_2026-11-11.md); этапы A–G плана
 > [IMPROVEMENT_PLAN_2026-10-07.md](docs/IMPROVEMENT_PLAN_2026-10-07.md),
 > ветка `main`. Репозиторий: https://github.com/GhelgenWhy/simple-slovnik
 > Ниже — устройство проекта, модель синхронизации и **как поднять sync-сервер
@@ -14,7 +15,8 @@
 и отдельно английский ↔ украинский/русский. Два **независимых** словаря
 (таблицы `words` и `words_en` в одном файле SQLite) с одинаковым UI:
 CRUD, поиск, CSV-импорт/экспорт, проверка орфографии и правил языка,
-read-only аудит всей БД, ручная синхронизация **обоих** словарей.
+статус знания слова (🔴/🟡/🟢), read-only аудит всей БД, ручная
+синхронизация **обоих** словарей.
 
 | Компонент | Где | Стек |
 |---|---|---|
@@ -66,7 +68,8 @@ python tools/seed_server.py --db data/slovnik.db --url … --token-file … --ye
 src/slovnik/
 ├── db.py          # SQLite: CRUD, поиск, миграции, sync-схема, LWW-слияние,
 │                  #   локальные revision, монотонный updated_at
-├── models.py      # Word dataclass (включая revision)
+├── models.py      # Word dataclass (включая revision) + коды статуса
+│                  #   (unknown/learning/known, normalize_status, эмодзи)
 ├── lang.py        # конфиг языков: таблица / headword / подписи (cs, en)
 ├── spellcheck.py  # hunspell-подобная проверка (pure-Python fallback);
 │                  #   .loaded показывает, найден ли словарь
@@ -77,7 +80,8 @@ src/slovnik/
 ├── db_check.py    # read-only аудит
 ├── sync.py        # SyncClient (v2-курсоры, full_upload, snapshot-подтверждение)
 └── ui/            # main_window, vocabulary_page, word_dialog,
-                   # check_report, conflict_dialog, sync_dialog
+                   # check_report, conflict_dialog, sync_dialog,
+                   # i18n.py (строки интерфейса cs/en по вкладке)
 tools/
 ├── update_mobile_package.py   # копирование Qt-free ядра в mobile/
 ├── check_apk_core.py          # сверка упакованного ядра с исходниками
@@ -93,9 +97,14 @@ tools/
   `db/czech/spellcheck/sync/models/import_export/analyzers/english/issues/lang`
   запусти `python tools/update_mobile_package.py` и
   `pytest tests/test_mobile_package_sync.py` (тест следит за рассинхроном).
-- Добавление колонки: `db.py` (SCHEMA + `_row_to_word` + `_SYNC_COLUMNS`) →
-  `models.py` → `import_export.py` (`FIELDS`) → `WordDialog` →
-  `MainWindow._format_word` → тесты. Миграции в `init_db` идемпотентны.
+- Добавление колонки: `models.py` → `db.py` (SCHEMA + `_SYNC_COLUMNS` +
+  `_WORD_COLUMNS`/`_physical_cols` + `_row_to_word` + `apply_synced_row`) →
+  `import_export.py` (`FIELDS`) → `sync.py` (`_ROW_STR_FIELDS`) →
+  `server/app.py` (`_TABLE_SQL`, `_migrate_store`, `_ROW_FIELDS`, `SyncRow`) →
+  `WordDialog`/`VocabularyPage` → `mobile/src/main.py` → тесты. Миграции в
+  `init_db`/`_migrate_store` идемпотентны; поле, которого нет в запросе,
+  никогда не затирает локальное/серверное значение (так `status` появился
+  без смены протокола).
 - Каждое соединение SQLite закрывается явно (`db._db`, `closing()` в
   сервере): открытый хэндл блокирует файл на Windows.
 - После правок сервера (`server/app.py`) — `server/deploy.sh`.
@@ -106,8 +115,10 @@ tools/
 Полные данные всегда остаются на клиентах; сервер можно пересобрать
 полной выгрузкой с ПК (`tools/seed_server.py` или кнопка «⬆⬆»).
 
-- **Идентичность слова** — headword (`cs` / `en`), `COLLATE NOCASE`;
-  локальные `id` в матчинге не участвуют.
+- **Идентичность слова** — headword (`cs` / `en`), сравнивается как
+  `slov_fold(headword)` (Unicode casefold): `Čas` = `čas`. Уникальный
+  индекс `idx_{words,words_en}_key_live` — expression-индекс по этой
+  функции; локальные `id` в матчинге не участвуют.
 - **LWW-ключ** — `(updated_at, device_id)`; `updated_at` — UTC с
   миллисекундами (`strftime('%Y-%m-%d %H:%M:%f','now')`), сравнение
   строковое. **Для одной строки время строго растёт**: правка в ту же
@@ -157,7 +168,7 @@ tools/
 **Проводной формат** (`server/app.py`, `sync.py`):
 
 ```
-POST /sync/v2/push  {lang, device_id, rows:[{cs|en,uk,ru,pos,note,
+POST /sync/v2/push  {lang, device_id, rows:[{cs|en,uk,ru,pos,note,status?,
                      created_at,updated_at,deleted,device_id,id?,revision?}]}
                     → {applied, skipped, conflicts:[...], server_time,
                        server_uuid, generation, protocol}
@@ -184,15 +195,21 @@ systemd + venv + `tailscale serve` для TLS. SSH: `root@2.27.98.151`.
 
 | Что | Значение |
 |---|---|
+| Версия кода | `SERVER_VERSION = 0.3.0` (protocol 2), см. `/sync/info` |
 | Код | `/opt/slovnik-sync/app.py` (root:root, 644) |
 | venv | `/opt/slovnik-sync/venv` (fastapi 0.141.1 + uvicorn 0.52.4, pinned) |
 | БД | `/opt/slovnik-sync/data/server.db` (владелец `slovnik-sync`) |
 | Токен | `/opt/slovnik-sync/.env`, `SLOVNIK_TOKEN=…`, chmod 600 |
 | Сервис | `systemctl {status,restart,logs} slovnik-sync`, слушает `127.0.0.1:8000` |
-| TLS | `tailscale serve --bg --https=8443 http://127.0.0.1:8000` (только tailnet) |
-| URL клиентов | `https://ghelgenserver-1.taile8591e.ts.net:8443` |
+| TLS | `tailscale serve --bg --https=8445 http://127.0.0.1:8000` (только tailnet) |
+| URL клиентов | `https://ghelgenserver-1.taile8591e.ts.net:8445` |
 | Бэкап | timer `slovnik-sync-backup.timer` (ежедневно 03:30, 30 дней, integrity check) |
 
+> **Порт sync — 8445.** Порт 8443 занят SearXNG (`100.64.201.74:8890`) —
+> **не трогать и не переназначать**. `tailscale serve --https=8445 …`
+> добавлен 2026-11-11; `tailscale serve reset` и правки 8443/8444/10000/443
+> запрещены (там чужие сервисы).
+>
 > Hostname изменился на `…-1`: старый `ghelgenserver.taile8591e.ts.net`
 > **не использовать**. Порт 443 → `127.0.0.1:5985` (Obsidian) сохранён —
 > `tailscale serve reset` не выполнять, он удалит и его.
@@ -224,7 +241,7 @@ ssh root@ХОСТ 'bash /root/slovnik-server-release/install-server.sh'
 (`timedatectl set-ntp true`, проверка `NTPSynchronized=yes`) →
 пользователь `slovnik-sync` и каталоги `/opt/slovnik-sync{,/data,/releases,/backups}`
 → venv + pinned зависимости → `app.py`, `.env` (новый токен, chmod 600) →
-systemd unit + backup timer → `tailscale serve --https=8443` → проверки
+systemd unit + backup timer → `tailscale serve --https=8445` → проверки
 (`/health`, 401 без токена, `/sync/info` с токеном).
 
 Порт 8000 наружу **не открывать** — доступ только через tailnet.
@@ -257,7 +274,7 @@ curl -s -o /dev/null -w '%{http_code}\n' \
 curl -s -H "Authorization: Bearer $TOKEN" \
      "http://127.0.0.1:8000/sync/info"                   # protocol 2 + языки
 # снаружи (с клиента в tailnet) — тот же URL, что у клиентов:
-curl -s https://ghelgenserver-1.taile8591e.ts.net:8443/health
+curl -s https://ghelgenserver-1.taile8591e.ts.net:8445/health
 ```
 
 Признаки корректной установки: `/health` отвечает без токена; без токена
@@ -284,7 +301,7 @@ curl -s https://ghelgenserver-1.taile8591e.ts.net:8443/health
   (`config/lang`).
   «Ověřit připojení», Pull/Push/Nahrát vše, CSV-экспорт/импорт и
   «Záloha databáze» (копия БД с вырезанным токеном) — на том же экране.
-- Обоим клиентам — URL `https://ghelgenserver-1.taile8591e.ts.net:8443`
+- Обоим клиентам — URL `https://ghelgenserver-1.taile8591e.ts.net:8445`
   и токен из `/opt/slovnik-sync/.env`. Токен и URL должны быть ASCII.
   При смене токена обновить у всех клиентов.
 - После полной переустановки сервера первый Push обычным способом
@@ -316,7 +333,7 @@ curl -s https://ghelgenserver-1.taile8591e.ts.net:8443/health
 |---|---|
 | 503 на push/pull | не задан `SLOVNIK_TOKEN` в окружении сервиса (`.env` не читается?) |
 | 401 | токен у клиента не совпадает с серверным; обновить в Sync… / вкладке Sync |
-| Клиент не соединяется снаружи | Tailscale не поднят; `tailscale serve status` пуст; неверный порт 8443; устаревший hostname без `-1` |
+| Клиент не соединяется снаружи | Tailscale не поднят; `tailscale serve status` пуст; неверный порт (sync = 8445); устаревший hostname без `-1` |
 | «Server poslal neplatnú odpoveď» | URL указывает не на sync-сервер (прокси/captive portal) |
 | Push отвечает «Server má inú identitu…» | новый/пересобранный сервер → «⬆⬆ Надіслати все» |
 | Push ничего не отправил | `dirty=0`: строки уже синхронизированы либо bootstrap уже прошёл |
@@ -325,8 +342,14 @@ curl -s https://ghelgenserver-1.taile8591e.ts.net:8443/health
 
 ## 9. Известные грабли и расхождения в доках
 
-- README FAQ («sync… not wired into the UI yet») **устарел** — кнопки
-  Pull/Push/Sync давно в UI, теперь ещё и на обоих языках.
+- **Регистр в SQLite — только ASCII.** Не использовать `COLLATE NOCASE` и
+  `LIKE` для поиска или идентичности: только `slov_fold()` (Python
+  `casefold`, регистрируется в `db._connect` и `server.app.connect`).
+  Любое новое соединение к БД с этими таблицами обязано регистрировать
+  функцию, иначе запись упадёт с `unknown function: slov_fold()`.
+  См. [AUDIT_2026-11-11.md](docs/AUDIT_2026-11-11.md) (F1, F2).
+- README FAQ про «sync не подключён к UI» **исправлен**; кнопки Pull/Push
+  работают на обоих языках на ПК и на телефоне.
 - Старые планы (`docs/MOBILE_PLAN.md`, `docs/ENGLISH_DICTIONARY_PLAN.md`)
   — **исторические**: описывают состояние до этапов A–G и содержат
   устаревшие семантики (единый курсор, отсутствие английского sync).
@@ -340,16 +363,47 @@ curl -s https://ghelgenserver-1.taile8591e.ts.net:8443/health
   на Android — в Keystore. При обновлении старые QSettings/SQLite значения
   автоматически мигрируются; резервные копии базы не включают токен.
 - `backups/` и `mobile/build/` — в `.gitignore` (данные и артефакты).
+- **`%USERPROFILE%\.android` — не удалять.** Там лежат и ключ adb
+  (`adbkey`), и **debug-подпись APK** (`debug.keystore`). После удаления
+  папки: (1) телефон видит «новый» компьютер — статус `unauthorized`,
+  пока не подтвердить отпечаток (при включённой отладке диалог появляется
+  только на разблокированном экране; на MIUI помогает «Отозвать
+  разрешения на отладку по USB» → переподключить кабель); (2) новый APK
+  подписывается новым ключом и **не ставится поверх** старого
+  (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`), поэтому нужен uninstall +
+  install, а данные возвращаются Pull'ом с сервера (0.3.1 поставлен
+  именно так: 320 cs + 14 en, `config/server_url` и токен вводились
+  заново, Keystore после переустановки пуст).
 - APK содержит **копию** ядра: после любой правки ядра пересобрать APK,
   иначе на телефоне останется старая логика. Проверка —
   `python tools/check_apk_core.py` (сверяет байткод *внутри* APK).
 
 ## 10. Что осталось по проекту
 
+- **2026-12-08 — статус знания слова (🔴/🟡/🟢) + язык интерфейса по вкладке.**
+  Колонка `status` (`unknown`/`learning`/`known`) в обеих клиентских
+  таблицах и на сервере, идемпотентная миграция (`'unknown'` по
+  умолчанию), фильтры + быстрый переключатель (ПКМ / Ctrl+1/2/3) на ПК,
+  чипы и тап по маркеру в APK, `status` в CSV (необязателен при импорте)
+  и в `db_check`. Протокол остался **v2**: поле опционально, старая
+  сторона не затирает статус.
+  Интерфейс ПК переведён по вкладкам: чешская вкладка — по-чешски,
+  английская — по-английски (`src/slovnik/ui/i18n.py`: `tr()`, статусы,
+  названия типов замечаний; диалоги и шелл получают `lang` страницы,
+  сообщения анализаторов — чешские в `czech.py`, английские в
+  `english.py`). Тесты: `tests/test_ui_language.py`.
+  Сервер задеплоен (`0.3.0`), APK **0.3.1 / versionCode 6** собран.
+  Тесты: `tests/test_status.py`, `tests/test_status_sync.py`,
+  `tests/test_status_ui.py`, `mobile/tests/test_status.py`.
+- Аудит 2026-11-11: поиск стал Unicode case-insensitive (F1), тесты
+  `tests/test_mobile_package_sync.py` больше не падают на Windows
+  (`stdin=DEVNULL`), `mobile/tests` запускаются с `.[mobile-tests]`.
+  F2 (идентичность) исправлен: expression-индексы и сопоставление по
+  `slov_fold`. Полный запуск `python -m pytest -q`: **381 passed**. APK пересобирается — см.
+  [AUDIT_2026-11-11.md](docs/AUDIT_2026-11-11.md).
 - Четыре дополнительных дефекта синхронизации, найденные независимой
   проверкой 2026-10-07, исправлены отдельным коммитом
-  `459bd9b` и закрыты регрессионными тестами. Полный запуск
-  `python -m pytest -q` на 2026-10-09: **374 passed**. Подробности —
+  `459bd9b` и закрыты регрессионными тестами. Запуск на 2026-10-09: **374 passed**. Подробности —
   [VERIFICATION_2026-10-09.md](docs/VERIFICATION_2026-10-09.md); старый
   отчёт [VERIFICATION_2026-10-07.md](docs/VERIFICATION_2026-10-07.md)
   сохранён как история проверки до исправлений.
